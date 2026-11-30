@@ -1,0 +1,5 @@
+# Scripts run on Linux (EC2 user data, deploy script); never convert to CRLF.
+*.sh text eol=lf
+*.tftpl text eol=lf
+*.tf text eol=lf
+*.yml text eol=lf

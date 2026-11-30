@@ -19,3 +19,10 @@ outputs/
 # Downloaded scans and archives stay local; tracked fixtures are unaffected.
 data/raw_images/*/
 secrets/
+
+# Terraform
+infra/**/.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars

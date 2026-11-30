@@ -1,25 +1,9 @@
 const form = document.querySelector("[data-review-form]");
 
 if (form) {
-  const reviewer = form.querySelector("[data-reviewer]");
   const values = [...form.querySelectorAll("[data-review-value]")];
   const value = values[0];
-  const storageKey = "census-workbench-reviewer";
-  const savedReviewer = localStorage.getItem(storageKey);
-
-  if (savedReviewer) reviewer.value = savedReviewer;
-  (savedReviewer && value ? value : reviewer).focus();
-
-  form.addEventListener("submit", () => {
-    if (reviewer.value.trim()) localStorage.setItem(storageKey, reviewer.value.trim());
-  });
-
-  reviewer.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      if (value) value.focus();
-    }
-  });
+  if (value) value.focus();
 
   values.forEach((input, index) => input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {

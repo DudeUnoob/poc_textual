@@ -63,8 +63,11 @@ def test_analysts_can_queue_both_models_and_compare_drafts(monkeypatch):
     from workbench.web import app
     from workbench.db import Batch,Page,ExtractionRun,FieldCandidate,SessionLocal
     from sqlalchemy import select
+    from workbench.users import add_user
     with TestClient(app) as client:
         assert client.get('/healthz').json()=={'status':'ok'}
+        password=add_user('analyst-both-models@example.edu')
+        assert client.post('/login',data={'email':'analyst-both-models@example.edu','password':password},follow_redirects=False).status_code==303
         with SessionLocal() as session:
             batch=Batch(name='Both models',county='Bastrop',state='Texas',census_year=1950,enumeration_district='test')
             session.add(batch);session.flush()

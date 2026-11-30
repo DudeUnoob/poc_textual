@@ -19,7 +19,10 @@ from provider_config import get_provider_config, require_credentials
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, init_db
+from urllib.parse import quote
+
+from . import auth
+from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db
 from .progress import now_iso, run_snapshot, update_progress
 from .schema import get_schema
 from .services import (QUEUE_STATUSES, apply_decision, batch_ready, create_export,
@@ -55,6 +58,85 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Census Review Workbench", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.middleware("http")
+async def require_sign_in(request: Request, call_next):
+    """Every page except sign-in, health and static files needs a signed-in user."""
+    request.state.user = None
+    if not auth.is_public(request.url.path):
+        with SessionLocal() as session:
+            user = auth.user_from_session(session, request.cookies.get(auth.COOKIE_NAME))
+            if user:
+                session.expunge(user)
+        if not user:
+            if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+                target = quote(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
+                return RedirectResponse(f"/login?next={target}", status_code=303)
+            return Response("Sign in required", status_code=401)
+        request.state.user = user
+    return await call_next(request)
+
+
+def _set_session_cookie(response: Response, user: User) -> None:
+    response.set_cookie(auth.COOKIE_NAME, auth.issue_session(user), max_age=auth.SESSION_SECONDS,
+                        httponly=True, samesite="strict", secure=auth.COOKIE_SECURE, path="/")
+
+
+@app.get("/login")
+def login_page(request: Request, next: str = "/", error: str | None = None):
+    return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": error})
+
+
+@app.post("/login")
+async def login(request: Request, email: str = Form(...), password: str = Form(...), next: str = Form("/")):
+    with SessionLocal() as session:
+        user = auth.authenticate(session, email, password)
+    if not user:
+        message = ("Too many failed attempts. Wait 15 minutes and try again."
+                   if auth.throttled(auth.normalize_email(email)) else "Email or password is incorrect.")
+        await asyncio.sleep(0.5)
+        return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": message, "email": email}, status_code=401)
+    response = RedirectResponse(auth.safe_next(next), status_code=303)
+    _set_session_cookie(response, user)
+    return response
+
+
+@app.post("/logout")
+def logout():
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(auth.COOKIE_NAME, path="/")
+    return response
+
+
+@app.get("/account/password")
+def password_page(request: Request):
+    return TEMPLATES.TemplateResponse(request, "password.html", {"error": None, "done": False})
+
+
+@app.post("/account/password")
+def change_password(request: Request, current: str = Form(...), new: str = Form(...), confirm: str = Form(...)):
+    error = None
+    with SessionLocal() as session:
+        user = session.get(User, request.state.user.id)
+        if not auth.verify_password(current, user.password_hash):
+            error = "Current password is incorrect."
+        elif new != confirm:
+            error = "The new passwords don't match."
+        else:
+            try:
+                auth.validate_new_password(new)
+            except ValueError as exc:
+                error = str(exc)
+        if error:
+            return TEMPLATES.TemplateResponse(request, "password.html", {"error": error, "done": False}, status_code=400)
+        user.password_hash = auth.hash_password(new)
+        user.session_version += 1  # signs out other browsers
+        session.commit()
+        session.refresh(user)
+        response = TEMPLATES.TemplateResponse(request, "password.html", {"error": None, "done": True})
+        _set_session_cookie(response, user)
+        return response
 
 
 @app.get('/healthz')
@@ -363,6 +445,7 @@ async def run_events(request: Request, run_id: int):
     """Stream durable snapshots; reconnecting browsers lose no progress."""
     previous: dict | None = None
     event_id = 0
+    quiet_seconds = 0
     while not await request.is_disconnected():
         with SessionLocal() as session:
             run = session.get(ExtractionRun, run_id)
@@ -373,6 +456,13 @@ async def run_events(request: Request, run_id: int):
             event_id += 1
             yield ServerSentEvent(data=snapshot, id=str(event_id), retry=2000)
             previous = snapshot
+            quiet_seconds = 0
+        elif quiet_seconds >= 15:
+            # Proxies (CloudFront: 60 s) drop silent streams during long model calls.
+            yield ServerSentEvent(comment="keepalive")
+            quiet_seconds = 0
+        else:
+            quiet_seconds += 1
         if snapshot["terminal"]:
             break
         await asyncio.sleep(1)
@@ -459,7 +549,7 @@ def review_row_next(request: Request, batch_id: int, skip_page_id: int | None = 
 @app.post("/review/rows/{run_id}/{page_id}/{line_number}")
 async def decide_row(request: Request, run_id: int, page_id: int, line_number: int):
     form = await request.form()
-    reviewer = str(form.get("reviewer") or "")
+    reviewer = request.state.user.email
     rationale = str(form.get("rationale") or "") or None
     try:
         candidate_ids = [int(value) for value in form.getlist("candidate_id")]
@@ -503,7 +593,8 @@ async def decide_row(request: Request, run_id: int, page_id: int, line_number: i
 
 
 @app.post("/candidates/{candidate_id}/decision")
-def decide(candidate_id: int, reviewer: str = Form(...), action: str = Form(...), value: str | None = Form(None), rationale: str | None = Form(None)):
+def decide(request: Request, candidate_id: int, action: str = Form(...), value: str | None = Form(None), rationale: str | None = Form(None)):
+    reviewer = request.state.user.email
     with SessionLocal() as session:
         candidate = session.get(FieldCandidate, candidate_id)
         if not candidate:
