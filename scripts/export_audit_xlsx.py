@@ -66,7 +66,7 @@ def table(wb, name, rows):
         ws.append([safe(display(r.get(k)) if k == 'model' else r.get(k)) for k in keys])
     for i, k in enumerate(keys, 1):
         letter = get_column_letter(i)
-        ws.column_dimensions[letter].width = 45 if re.search('image|artifact|transcript', k) else 25 if k == 'model' else 12 if k == 'year' else 20
+        ws.column_dimensions[letter].width = 45 if re.search('image|artifact|transcript', k) else 38 if k == 'model' else 12 if k == 'year' else 20
         sample = next((r[k] for r in rows if r.get(k) is not None), None)
         if PERCENT.search(k) and isinstance(sample, (int, float)) and not isinstance(sample, bool):
             for row in ws.iter_rows(min_row=2, min_col=i, max_col=i):
@@ -117,7 +117,8 @@ def method_comparison(report):
                             'Our pipeline nonblank agreement': nb(s),
                             'Pearl values checked': len(p), 'Pearl agreement rate': rp,
                             'Pearl nonblank agreement': nb(p),
-                            'Agreement delta (ours - Pearl)': rs - rp if rs is not None and rp is not None else None})
+                            'Agreement delta (ours - Pearl)': rs - rp if rs is not None and rp is not None else None,
+                            'Nonblank delta (ours - Pearl)': nb(s) - nb(p) if nb(s) is not None and nb(p) is not None else None})
     return out
 
 
@@ -195,7 +196,12 @@ def export(report, output):
     table(wb, 'Numeric reliability', report['reliability_bins'])
     table(wb, 'Decade inventory', report['decade_inventory'])
     table(wb, 'Variable coverage', report['variable_coverage'])
-    table(wb, 'Run notes', [{'Note': n} for n in report['notes']]).column_dimensions['A'].width = 110
+    notes = list(report['notes'])
+    if pearl:
+        notes.append('Extra rows count as errors in every field. The structured pipeline is told to keep explicit vacant-dwelling lines; '
+                     'the cleaned workbook omits them, so most of its extra rows are blank vacant lines. Compare nonblank agreement as well as overall agreement.')
+        notes.append('Pearl text is mapped to fields without the image; ditto dashes that Pearl leaves unresolved become blank surnames there.')
+    table(wb, 'Run notes', [{'Note': n} for n in notes]).column_dimensions['A'].width = 110
     table(wb, 'Failures', report['failures'])
     if pearl:
         ws = table(wb, 'Pearl transcripts', pearl_transcripts(report))
