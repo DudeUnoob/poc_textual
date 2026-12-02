@@ -280,7 +280,10 @@ def finish(plan_path, output, node=None):
     workbook = target / 'granular-audit.xlsx'
     if node:
         subprocess.run([str(node), str(ROOT / 'scripts/export_benchmark.mjs'), str(target / 'audit.json'), str(workbook)], check=True)
-    print(f'Audit: {target / "audit.json"}' + (f'\nWorkbook: {workbook}' if node else '\nXLSX pending: supply --node from Codex workspace dependencies.'))
+    else:
+        # Without the Codex Node runtime, use the openpyxl twin of the exporter.
+        subprocess.run([sys.executable, str(ROOT / 'scripts/export_audit_xlsx.py'), str(target / 'audit.json'), str(workbook)], check=True)
+    print(f'Audit: {target / "audit.json"}\nWorkbook: {workbook}')
     return audit
 
 

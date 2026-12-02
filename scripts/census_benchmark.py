@@ -15,6 +15,7 @@ from compare import split_into_physical_pages
 from fuzzywuzzy.fuzz import ratio
 from portkey_extract import DEFAULT_MODEL, COMPARISON_MODEL, extract, request_json
 from provider_config import get_provider_config
+import pearl_extract
 
 CORE = ['Surname', 'Given Name', 'Race', 'Gender', 'Sex', 'Age',
         'Relationship', 'Relation to Head of House', 'Relation to Head',
@@ -155,7 +156,7 @@ def run(plan_path, output, execute=False, limit=3):
         for model in models:
             identity={'job':job,'model':model,'image_hash':hashlib.sha256(Path(job['image']).read_bytes()).hexdigest(),
                       'workbook_hash':hashlib.sha256(Path(job['workbook']).read_bytes()).hexdigest(),
-                      'extractor_hash':hashlib.sha256((ROOT/'src/portkey_extract.py').read_bytes()).hexdigest(),
+                      'extractor_hash':hashlib.sha256((ROOT/('src/pearl_extract.py' if model.startswith(pearl_extract.PREFIX) else 'src/portkey_extract.py')).read_bytes()).hexdigest(),
                       'normalizer_hash':hashlib.sha256((ROOT/'src/utils.py').read_bytes()).hexdigest(),
                       'provider_config':config.snapshot(model)}
             fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
@@ -167,7 +168,7 @@ def run(plan_path, output, execute=False, limit=3):
                 log_attempt({**attempt,'status':'cache_read' if cached else 'started'})
                 def on_event(event):
                     log_attempt({**attempt,'status':event['type'],**{k:v for k,v in event.items() if k!='type'}})
-                payload=json.loads(saved.read_text()) if cached else extract(job['image'],job['year'],job['fields'],model,event_callback=on_event)
+                payload=json.loads(saved.read_text()) if cached else (pearl_extract.extract if model.startswith(pearl_extract.PREFIX) else extract)(job['image'],job['year'],job['fields'],model,event_callback=on_event)
                 saved.write_text(json.dumps(payload,indent=2))
                 metrics,detail=score(payload,truth,job['fields'])
                 tags={'job':i+1,'year':job['year'],'image':job['image'],'sheet':job['sheet'],'gt_page':job['gt_page'],

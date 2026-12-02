@@ -28,6 +28,12 @@ class ProviderConfig:
 
     def snapshot(self, model=None):
         selected = model or self.model
+        if selected.startswith('pearl:'):
+            return {'provider': 'portkey', 'model': selected,
+                    'strategy': 'transcription_pearl_two_pass+text_structuring', 'gateway': self.gateway,
+                    'timeout_seconds': self.timeout, 'max_attempts': self.attempts,
+                    'max_output_tokens': int(os.environ.get('PEARL_MAX_OUTPUT_TOKENS', '16000')),
+                    'prompt_version': 'pearl-1.0beta-defaults'}
         return {'provider': 'portkey' if selected.startswith('@') else 'gemini',
                 'model': selected, 'strategy': 'portkey_full_page' if selected.startswith('@') else 'row_blocks',
                 'gateway': self.gateway if selected.startswith('@') else None,
