@@ -27,6 +27,7 @@ import census_benchmark as benchmark
 import census_audit as audit_module
 from provider_config import credential, get_provider_config
 from portkey_extract import request_json
+import pipelines
 
 YEARS = {1850, 1860, 1870, 1880, 1900, 1910, 1920, 1930, 1940, 1950}
 IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.tif', '.tiff'}
@@ -90,7 +91,7 @@ def infer_year(path, requested):
     return requested[0] if len(requested) == 1 else None
 
 
-def prepare(inputs, years, output, truth_dir=None, pages_per_year=3, all_pages=False, models=None):
+def prepare(inputs, years, output, truth_dir=None, pages_per_year=3, all_pages=False, models=None, pipeline=None):
     output = Path(output).resolve()
     if (output / 'plan.json').exists():
         raise ValueError('This output already has a plan. Resume it with run; use a new folder for new intake.')
@@ -190,7 +191,7 @@ def prepare(inputs, years, output, truth_dir=None, pages_per_year=3, all_pages=F
             inventory.append({'year': year, 'selected': False, 'status': 'no scans supplied for requested year'})
     config = get_provider_config()
     plan = {'version': 2, 'created_utc': datetime.now(timezone.utc).isoformat(),
-            'models': models or [config.portkey_model, config.comparison_model],
+            'models': plan_models(models or [config.portkey_model, config.comparison_model], pipeline),
             'sampling_method': 'All supplied images requested' if all_pages else f'First {pages_per_year} unique images per year; convenience sample',
             'jobs': jobs, 'pending_jobs': pending, 'intake_inventory': inventory}
     write_json(output / 'plan.json', plan)
@@ -198,6 +199,19 @@ def prepare(inputs, years, output, truth_dir=None, pages_per_year=3, all_pages=F
     benchmark.csv_write(output / 'alignment-anchors.csv', anchors)
     print(f'{len(jobs)} verified scans; {len(pending)} need assistant alignment. Plan: {output / "plan.json"}')
     return plan
+
+
+def plan_models(models, pipeline=None):
+    """Apply the selected pipeline(s) to unprefixed models; explicit pearl: models stay as given."""
+    chosen = pipelines.selection(pipeline or pipelines.default_pipeline())
+    out = []
+    for model in models:
+        if model.startswith(pipelines.PEARL_PREFIX):
+            out.append(model)
+        else:
+            out.extend(pipelines.compose(p, model) for p in chosen)
+    ordered = sorted(dict.fromkeys(out), key=lambda m: pipelines.split(m)[0] != pipelines.DEFAULT)
+    return ordered
 
 
 def configure():
@@ -280,7 +294,10 @@ def finish(plan_path, output, node=None):
     workbook = target / 'granular-audit.xlsx'
     if node:
         subprocess.run([str(node), str(ROOT / 'scripts/export_benchmark.mjs'), str(target / 'audit.json'), str(workbook)], check=True)
-    print(f'Audit: {target / "audit.json"}' + (f'\nWorkbook: {workbook}' if node else '\nXLSX pending: supply --node from Codex workspace dependencies.'))
+    else:
+        # Without the Codex Node runtime, use the openpyxl twin of the exporter.
+        subprocess.run([sys.executable, str(ROOT / 'scripts/export_audit_xlsx.py'), str(target / 'audit.json'), str(workbook)], check=True)
+    print(f'Audit: {target / "audit.json"}\nWorkbook: {workbook}')
     return audit
 
 
@@ -289,12 +306,13 @@ def run(plan_path, output, execute=False, node=None, max_output_tokens=32000):
     # This changes only this process, not the user's workbench environment file.
     os.environ['PORTKEY_MAX_OUTPUT_TOKENS'] = str(max_output_tokens)
     get_provider_config()  # Validate before preflight or paid requests.
+    output = Path(output).resolve()  # Artifact paths must not depend on the working directory.
     plan = read_json(plan_path)
     if not plan['jobs']:
         return finish(plan_path, output, node)
     benchmark.run(Path(plan_path), Path(output) / 'raw', False, len(plan['jobs']))
     if not execute:
-        print('Preflight only. --execute runs the selected scans through the two models.')
+        print('Preflight only. --execute runs the selected scans through the planned pipelines/models.')
         return
     failed = False
     try:
@@ -318,6 +336,8 @@ def main():
     p.add_argument('--pages-per-year', type=int, default=3)
     p.add_argument('--all-pages', action='store_true')
     p.add_argument('--model', action='append')
+    p.add_argument('--pipeline', choices=['default', 'pearl', 'both'],
+                   help='Extraction pipeline for the plan (default: CENSUS_PIPELINE or "default")')
     sub.add_parser('configure')
     for name in ('run', 'finish'):
         p = sub.add_parser(name)
@@ -329,7 +349,7 @@ def main():
             p.add_argument('--max-output-tokens', type=int, default=32000)
     args = parser.parse_args()
     if args.command == 'prepare':
-        prepare(args.input, args.years, args.output, args.truth_dir, args.pages_per_year, args.all_pages, args.model)
+        prepare(args.input, args.years, args.output, args.truth_dir, args.pages_per_year, args.all_pages, args.model, args.pipeline)
     elif args.command == 'configure':
         configure()
     elif args.command == 'run':

@@ -112,6 +112,11 @@ def classify_failure(error: str | None) -> dict | None:
     if not error:
         return None
     lowered = error.casefold()
+    if 'transcription pearl' in lowered:
+        return {'kind': 'pearl_output', 'message': 'Transcription Pearl could not produce a usable page.',
+                'action_required': ('The Pearl pass or its structuring step returned unusable output (see Failure '
+                                    'details). Resume to retry the page, or start a default-pipeline run. '
+                                    'Completed pages are preserved.')}
     if 'portkey' in lowered:
         kind = ('billing' if 'http 402' in lowered else 'credentials' if any(x in lowered for x in ('http 401','http 403','api_key','not configured'))
                 else 'rate_limit' if '429' in lowered else 'network' if 'network' in lowered or 'timeout' in lowered else 'provider_error')

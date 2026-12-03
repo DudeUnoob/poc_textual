@@ -31,6 +31,7 @@ from models import (FIELD_TO_GT_COLUMN_1950, ExtractionBatch, FieldConfidence,
                     Legibility, PersonRecord1950, to_gt_record)
 from reconcile import reconcile_page
 from provider_config import get_provider_config, credential
+from pipelines import PEARL, is_catalog_model, split as split_pipeline
 from utils import (BIRTHPLACE_COLUMN, GENDER_COLUMN, normalize_gender,
                    normalize_marital_status, normalize_race, propagate_dittos)
 
@@ -380,16 +381,20 @@ def extract_with_review_data(
     parallelism: int = 3,
 ) -> tuple[list[dict], dict, list[dict]]:
     """Extract one page and return canonical records plus review provenance."""
-    if model.startswith('@'):
+    if is_catalog_model(model):
         from portkey_extract import extract as portkey_extract
+        from pearl_extract import extract as pearl_extract
         from paths import SCHEMAS_DIR
+        pipeline = split_pipeline(model)[0]
+        extractor = pearl_extract if pipeline == PEARL else portkey_extract
+        source_pass = 'pearl_two_pass' if pipeline == PEARL else 'portkey_full_page'
         fields = json.loads((SCHEMAS_DIR / 'columns_by_decade.json').read_text())[str(year)]
         supported = set(FIELD_TO_GT_COLUMN_1950.values()) | {
             'Sex', 'Relationship', 'Relation to Head', 'Birthplace',
             "Father's Birthplace", "Mother's Birthplace"}
         fields = [f for f in fields if f in supported and f != 'Line Number']
-        payload = (portkey_extract(image_path, year, fields, model, event_callback=event_callback)
-                   if event_callback else portkey_extract(image_path, year, fields, model))
+        payload = (extractor(image_path, year, fields, model, event_callback=event_callback)
+                   if event_callback else extractor(image_path, year, fields, model))
         confidences = {r['line_number']: r['fields'] for r in payload['confidence']}
         candidates = []
         for raw, normalized in zip(payload['raw_records'], payload['records']):
@@ -398,13 +403,22 @@ def extract_with_review_data(
                 candidates.append({'line_number': raw['Line Number'], 'field': field,
                     'raw_value': raw[field], 'normalized_value': normalized[field],
                     'model_confidence': confidence if confidence != 'unknown' else 'low',
-                    'source_pass': 'portkey_full_page', 'row_legibility': 'partial',
-                    'conflict': False, 'reasons': ['uncalibrated confidence'] if confidence != 'high' else [],
+                    'source_pass': source_pass, 'row_legibility': 'partial',
+                    'conflict': False,
+                    'reasons': ((['no model confidence (Transcription Pearl)']
+                                 + (['line number inferred from row order (Pearl transcript had none)']
+                                    if payload.get('pearl_line_numbers') == 'inferred' else []))
+                                if pipeline == PEARL
+                                else ['uncalibrated confidence'] if confidence != 'high' else []),
                     'evidence': {'confidence_probability': next((c.get('probabilities', {}).get(field) for c in payload['confidence'] if c['line_number']==raw['Line Number']), None)}})
         diagnostics = {k: payload[k] for k in ('usage', 'resolved_model', 'elapsed_seconds',
                                                'image_sha256', 'prompt_sha256', 'request_id')}
         diagnostics.update({'extracted_lines': sorted(confidences), 'expected_lines': [],
-                            'missing_lines': [], 'strategy': 'portkey_full_page'})
+                            'missing_lines': [], 'strategy': source_pass, 'pipeline': pipeline})
+        if pipeline == PEARL:
+            # Keep Pearl's free text with the run so reviewers can audit the structuring step.
+            diagnostics.update({k: payload.get(k) for k in (
+                'pearl_htr_transcript', 'pearl_corrected_transcript', 'pearl_line_numbers', 'pearl_deviations')})
         return payload['records'], diagnostics, candidates
     if client is None and strategy != "row_blocks":
         client = get_client()
@@ -491,7 +505,7 @@ def process_sheet(image_path: str, year: int, output_path: str,
                   use_crops: bool = True, model: str = DEFAULT_MODEL) -> list[dict]:
     """Extract one sheet and save the canonical JSON envelope."""
     print(f"Extracting: {image_path} (year={year}, model={model})")
-    client = None if model.startswith('@') else get_client()
+    client = None if is_catalog_model(model) else get_client()
     records, diagnostics, field_candidates = extract_with_review_data(
         image_path, year, client=client, model=model, use_crops=use_crops
     )

@@ -31,7 +31,7 @@
       <input type="hidden" name="candidate_id" value="{{ candidate.id }}">
       <div class="review-field-heading">
         <label for="value-{{ candidate.id }}">{{ candidate.field_name }}</label>
-        <span class="confidence confidence-{{ display_confidence }}">{{ display_confidence }}</span>
+        <span class="confidence confidence-{{ display_confidence }}">{{ 'no confidence' if candidate.source_pass == 'pearl_two_pass' else display_confidence }}</span>
       </div>
       <input id="value-{{ candidate.id }}" name="value_{{ candidate.id }}" value="{{ candidate.normalized_value or '' }}" data-review-value autocomplete="off">
       <select name="resolution_{{ candidate.id }}" aria-label="Resolution for {{ candidate.field_name }}">
