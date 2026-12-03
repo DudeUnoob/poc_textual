@@ -37,9 +37,9 @@
     {% if ready and not runs %}<form method="post" action="/batches/{{ batch.id }}/runs">{% include "model_choice.html" %}<button>Start extraction</button></form>{% endif %}
   </div>
   {% if not ready %}<p class="action-required">Finish the page manifest before extraction can start.</p>{% endif %}
-  {% if runs %}{% set run = runs[0] %}{% set state = run_snapshots[run.id] %}
+  {% for run in current_runs %}{% set state = run_snapshots[run.id] %}
   <article class="run-card current-run" data-run-id="{{ run.id }}" data-status="{{ run.status }}">
-    <div class="run-title"><div><strong>Run #{{ run.id }}</strong><span class="muted" title="{{ run.model }}">{{ run.model|run_label }}</span></div><span class="run-status" data-status>{{ run.status }}</span></div>
+    <div class="run-title"><div><strong>Run #{{ run.id }}</strong><span class="muted" title="{{ run.model }}">{{ run.model|run_label }}</span><small class="muted">{% if run.id == review_run_id %}Feeds the review queue{% elif run.config.get('comparison_only') %}Comparison draft · see Compare model drafts{% endif %}</small></div><span class="run-status" data-status>{{ run.status }}</span></div>
     <p class="run-message" data-message>{{ state.message }}</p>
     <div class="progress-track" role="progressbar" aria-label="Extraction progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ state.percent }}"><span data-progress-bar style="width:{{ state.percent }}%"></span></div>
     <div class="progress-caption"><span><strong data-completed>{{ state.completed_pages }}</strong>/<span data-total>{{ state.total_pages }}</span> pages safely saved</span><strong data-percent>{{ state.percent }}%</strong></div>
@@ -51,11 +51,11 @@
     {% if run.status in ['queued', 'running'] %}<form method="post" action="/runs/{{ run.id }}/cancel" class="stop-run"><button class="ghost">Stop safely</button><small>Completed pages remain available in this run.</small></form>{% endif %}
     <details class="event-log"><summary>Recent activity and technical details</summary><ol data-events>{% for event in state.events[-6:]|reverse %}<li>{{ event.at }} · {{ event.message or event.type }}</li>{% endfor %}</ol><div class="run-error" data-error {% if not state.error %}hidden{% endif %}><strong>Provider error</strong><pre>{{ state.error or '' }}</pre></div></details>
   </article>
-  {% endif %}
+  {% endfor %}
 </section>
 
-{% if runs|length > 1 %}<details class="card history-panel"><summary>Previous extraction runs ({{ runs|length - 1 }})</summary><div class="history-list">{% for run in runs[1:] %}{% set state = run_snapshots[run.id] %}<article><div><strong>Run #{{ run.id }}</strong><span title="{{ run.model }}">{{ run.model|run_label }}</span></div><div><span class="run-status status-{{ run.status }}">{{ run.status }}</span><span>{{ state.completed_pages }}/{{ state.total_pages }} pages</span></div><details><summary>View activity</summary><p>{{ state.message }}</p>{% if state.error %}<pre>{{ state.error }}</pre>{% endif %}</details></article>{% endfor %}</div></details>{% endif %}
+{% if earlier_runs %}<details class="card history-panel"><summary>Previous extraction runs ({{ earlier_runs|length }})</summary><div class="history-list">{% for run in earlier_runs %}{% set state = run_snapshots[run.id] %}<article><div><strong>Run #{{ run.id }}</strong><span title="{{ run.model }}">{{ run.model|run_label }}{% if run.id == review_run_id %} · feeds the review queue{% elif run.config.get('comparison_only') %} · comparison draft{% endif %}</span></div><div><span class="run-status status-{{ run.status }}">{{ run.status }}</span><span>{{ state.completed_pages }}/{{ state.total_pages }} pages</span></div><details><summary>View activity</summary><p>{{ state.message }}</p>{% if state.error %}<pre>{{ state.error }}</pre>{% endif %}</details></article>{% endfor %}</div></details>{% endif %}
 
-{% if runs and runs[0].status in ['completed', 'failed', 'cancelled'] %}<details class="rerun-panel"><summary>Need another model or pipeline reading?</summary><p class="muted">A new run preserves previous drafts and decisions. The review queue uses the newest run with saved candidates.</p><form method="post" action="/batches/{{ batch.id }}/runs">{% include "model_choice.html" %}<button class="ghost">Start a new run</button></form></details>{% endif %}
+{% if runs and runs[0].status in ['completed', 'failed', 'cancelled'] %}<details class="rerun-panel"><summary>Need another model or pipeline reading?</summary><p class="muted">A new run preserves previous drafts and decisions. The review queue and exports use the newest run with saved candidates; when one request starts several runs, the first (default pipeline, primary model) feeds the review queue and the others are comparison drafts.</p><form method="post" action="/batches/{{ batch.id }}/runs">{% include "model_choice.html" %}<button class="ghost">Start a new run</button></form></details>{% endif %}
 <script src="/static/progress.js" defer></script>
 {% endblock %}

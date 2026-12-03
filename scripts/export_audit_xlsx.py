@@ -40,6 +40,13 @@ def display(model):
     return f'Transcription Pearl ({name})' if pearl else name
 
 
+def relative(value):
+    """Show repository files relative to the checkout, not a local absolute path."""
+    if isinstance(value, str) and value.startswith(str(ROOT) + '/'):
+        return value[len(str(ROOT)) + 1:]
+    return value
+
+
 def pick(rows, keys):
     return [{k: r.get(k) for k in keys} for r in rows]
 
@@ -49,8 +56,6 @@ def safe(value):
         value = json.dumps(value)
     if isinstance(value, str):
         value = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', value)
-        if value.startswith('='):
-            value = "'" + value
         if len(value) > 32000:
             value = value[:32000] + ' [truncated for Excel; full text in raw JSON]'
     return value
@@ -63,7 +68,11 @@ def table(wb, name, rows):
     keys = list(dict.fromkeys(k for r in rows for k in r))
     ws.append([NAMES.get(k, k) for k in keys])
     for r in rows:
-        ws.append([safe(display(r.get(k)) if k == 'model' else r.get(k)) for k in keys])
+        ws.append([safe(display(r.get(k)) if k == 'model' else relative(r.get(k))) for k in keys])
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            if isinstance(cell.value, str) and cell.value.startswith('='):
+                cell.data_type = 's'  # Text that looks like a formula stays text, unchanged.
     for i, k in enumerate(keys, 1):
         letter = get_column_letter(i)
         ws.column_dimensions[letter].width = 45 if re.search('image|artifact|transcript', k) else 38 if k == 'model' else 12 if k == 'year' else 20
@@ -95,10 +104,18 @@ def method_comparison(report):
     cells = [c for c in report['cells'] if c.get('model')]
     if not any(c['model'].startswith('pearl:') for c in cells):
         return []
+    arm = lambda c: ('pearl' if c['model'].startswith('pearl:') else 'structured',
+                     display(c['model'][6:] if c['model'].startswith('pearl:') else c['model']))
+    # A failed read has no cells; compare each method only on scans both completed.
+    done = defaultdict(set)
+    for c in cells:
+        method, base = arm(c)
+        done[(c['year'], base, method)].add(c['job'])
     groups = defaultdict(list)
     for c in cells:
-        method = 'pearl' if c['model'].startswith('pearl:') else 'structured'
-        base = display(c['model'][6:] if method == 'pearl' else c['model'])
+        method, base = arm(c)
+        if c['job'] not in done[(c['year'], base, 'structured')] & done[(c['year'], base, 'pearl')]:
+            continue
         groups[(c['year'], base, c['field'], method)].append(c)
         groups[(c['year'], base, 'All scored fields', method)].append(c)
     out = []
@@ -112,7 +129,10 @@ def method_comparison(report):
                 rate = lambda g: sum(c['match'] for c in g) / len(g) if g else None
                 nb = lambda g: rate([c for c in g if c.get('ground_truth') not in (None, '')])
                 rs, rp = rate(s), rate(p)
+                both = done[(year, base, 'structured')] & done[(year, base, 'pearl')]
+                either = done[(year, base, 'structured')] | done[(year, base, 'pearl')]
                 out.append({'year': year, 'Model used by both methods': base, 'field': field,
+                            'Scans compared': len(both), 'Scans excluded (one method failed)': len(either - both),
                             'Our pipeline values checked': len(s), 'Our pipeline agreement rate': rs,
                             'Our pipeline nonblank agreement': nb(s),
                             'Pearl values checked': len(p), 'Pearl agreement rate': rp,
@@ -131,6 +151,7 @@ def pearl_transcripts(report):
         payload = json.loads((path if path.is_absolute() else ROOT / path).read_text())
         out.append({'job': s['job'], 'year': s['year'], 'model': s['model'], 'image': s['image'],
                     'Pearl HTR draft': payload.get('pearl_htr_transcript'),
+                    'Line numbers': payload.get('pearl_line_numbers') or 'not recorded (earlier run)',
                     'Pearl corrected transcript': payload.get('pearl_corrected_transcript')})
     return out
 
@@ -167,7 +188,7 @@ def export(report, output):
     ]
     if pearl:
         intro += [
-            ('Transcription Pearl arm', 'Rows named "Transcription Pearl (model)" reproduce Pearl 1.0 beta (Humphries & Leddy 2024): its default HTR prompt, then its default correction prompt, with the same model and the same scan bytes. Pearl outputs free text, so a text-only step (no image) copies its values into the scored fields. Same scorer, same ground truth rows.'),
+            ('Transcription Pearl arm', 'Rows named "Transcription Pearl (model)" reproduce Pearl 1.0 beta (Humphries & Leddy 2024; prompts CC BY-NC 4.0): its default HTR prompt, then its default correction prompt, with the same model and the same scan bytes. Pearl outputs free text, so a text-only step (no image) copies its values into the scored fields. Same scorer and ground truth rows. Method comparison uses only scans both methods completed and reports any excluded.'),
             ('Pearl deviations', 'Current models through Portkey instead of Pearl\'s 2024 defaults; temperature omitted (models reject 0.0); larger output allowance than Pearl\'s 4,000 tokens. Pearl reports no confidence, so its confidence tabs show "unknown" only.'),
         ]
     intro.append(('Detailed guide', 'See docs/WORKBOOK_GUIDE.md for definitions. Its four-scan numerical examples describe the earlier pilot, not this run.'))
@@ -208,7 +229,7 @@ def export(report, output):
         for row in ws.iter_rows(min_row=2):
             for cell in row:
                 cell.alignment = Alignment(wrap_text=True, vertical='top')
-        ws.column_dimensions['E'].width = ws.column_dimensions['F'].width = 90
+        ws.column_dimensions['E'].width = ws.column_dimensions['G'].width = 90
     for key, name in [('scan_provenance', 'Scan provenance'), ('run_coverage', 'Run coverage'),
                       ('intake_inventory', 'Input inventory'), ('pending_alignments', 'Pending alignments')]:
         if report.get(key) is not None:

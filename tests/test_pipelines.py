@@ -167,3 +167,68 @@ def test_pearl_candidates_never_auto_accept(monkeypatch):
         persist_extraction(session, run, page, payload)
         candidate = session.scalar(select(FieldCandidate).where(FieldCandidate.run_id == run.id))
         assert not candidate.auto_accepted and candidate.status == 'review_required'
+
+
+def test_both_pipelines_keep_default_run_as_review_source(monkeypatch):
+    """The first run of a multi-run request feeds the queue and export, even if Pearl saves later."""
+    monkeypatch.setenv('PORTKEY_API_KEY', 'test-secret')
+    monkeypatch.setenv('PORTKEY_MODEL', '@anthropic-test/vision')
+    monkeypatch.setenv('PORTKEY_COMPARISON_MODEL', '@openai-test/vision')
+    from workbench.web import app
+    from workbench.db import Batch, Page, ExtractionRun, FieldCandidate, SessionLocal
+    from workbench.services import latest_candidate_run_id_query
+    with TestClient(app) as client:
+        batch_id, page_id = _batch(SessionLocal, Batch, Page)
+        client.post(f'/batches/{batch_id}/runs', data={'model_choice': 'both', 'pipeline': 'both'}, follow_redirects=False)
+        with SessionLocal() as session:
+            runs = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id)
+                                   .order_by(ExtractionRun.id)).all()
+            assert [r.config['comparison_only'] for r in runs] == [False, True, True, True]
+            default_run, pearl_run = runs[0], runs[-1]
+            # Only the Pearl comparison draft has saved data so far: it is used as a fallback.
+            session.add(FieldCandidate(run_id=pearl_run.id, page_id=page_id, line_number=1, field_name='Surname',
+                                       raw_value='Jonas', normalized_value='Jonas', model_confidence='low',
+                                       source_pass='pearl_two_pass', row_legibility='partial'))
+            session.commit()
+            assert session.scalar(select(latest_candidate_run_id_query(batch_id))) == pearl_run.id
+            session.add(FieldCandidate(run_id=default_run.id, page_id=page_id, line_number=1, field_name='Surname',
+                                       raw_value='Jones', normalized_value='Jones', model_confidence='low',
+                                       source_pass='portkey_full_page', row_legibility='partial'))
+            session.commit()
+            assert session.scalar(select(latest_candidate_run_id_query(batch_id))) == default_run.id
+        page = client.get(f'/batches/{batch_id}').text
+        assert page.count('class="run-card current-run"') == 4  # every active run has live progress and Stop
+        assert 'Feeds the review queue' in page and 'Comparison draft' in page
+        review = client.get(f'/review/rows/next?batch_id={batch_id}', follow_redirects=True).text
+        assert 'Jones' in review and 'Jonas' not in review
+        with SessionLocal() as session:
+            for run in runs:
+                session.get(ExtractionRun, run.id).status = 'completed'
+            session.commit()
+
+
+def test_inferred_pearl_line_numbers_are_flagged_for_review(tmp_path, monkeypatch):
+    import extract
+    import pearl_extract
+    image = tmp_path / 'page.jpg'
+    Image.new('RGB', (10, 10), 'white').save(image)
+
+    def fake_pearl(image_path, year, fields, model, event_callback=None):
+        row = {'Line Number': 1, **{f: None for f in fields}}
+        return {'raw_records': [row], 'records': [row],
+                'confidence': [{'line_number': 1, 'fields': {}, 'probabilities': {}}], 'usage': {},
+                'resolved_model': 'm', 'elapsed_seconds': 1, 'image_sha256': 'x', 'prompt_sha256': 'y',
+                'request_id': 'r', 'pearl_line_numbers': 'inferred'}
+    monkeypatch.setattr(pearl_extract, 'extract', fake_pearl)
+    _, diagnostics, candidates = extract.extract_with_review_data(str(image), 1950, model='pearl:@cat/m')
+    assert diagnostics['pearl_line_numbers'] == 'inferred'
+    assert all('line number inferred from row order (Pearl transcript had none)' in c['reasons'] for c in candidates)
+
+
+def test_benchmark_rejects_pearl_without_catalog_model(tmp_path):
+    import json
+    import census_benchmark
+    plan = tmp_path / 'plan.json'
+    plan.write_text(json.dumps({'models': ['pearl:gemini-3.5-flash'], 'jobs': [{'year': 1950}]}))
+    with pytest.raises(ValueError, match='catalog model'):
+        census_benchmark.run(plan, tmp_path / 'out')

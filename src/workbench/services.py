@@ -175,11 +175,20 @@ def _text_or_none(value) -> str | None:
 
 
 def latest_candidate_run_id_query(batch_id: int):
-    """Return the newest extraction run that actually produced review data."""
-    return (select(func.max(FieldCandidate.run_id))
-        .join(Page, Page.id == FieldCandidate.page_id)
-        .where(Page.batch_id == batch_id)
-        .scalar_subquery())
+    """Return the run whose drafts feed the review queue and exports.
+
+    The newest run with saved candidates, skipping runs queued only as
+    comparison drafts (the extra runs of a "both models/pipelines" request).
+    If only comparison drafts have candidates, the newest of those is used.
+    """
+    def newest(*conditions):
+        return (select(func.max(FieldCandidate.run_id))
+            .join(Page, Page.id == FieldCandidate.page_id)
+            .join(ExtractionRun, ExtractionRun.id == FieldCandidate.run_id)
+            .where(Page.batch_id == batch_id, *conditions)
+            .scalar_subquery())
+    review_source = func.coalesce(ExtractionRun.config["comparison_only"].as_boolean(), False) == False  # noqa: E712
+    return func.coalesce(newest(review_source), newest())
 
 
 def queue_query(batch_id: int, exclude_candidate_id: int | None = None,
@@ -308,7 +317,7 @@ def create_export(session: Session, batch: Batch) -> Export:
     version = (session.scalar(select(Export.version).where(Export.batch_id == batch.id).order_by(Export.version.desc())) or 0) + 1
     target = EXPORTS_DIR / f"batch_{batch.id}" / f"v{version:03d}"
     target.mkdir(parents=True, exist_ok=False)
-    latest_run_id = session.scalar(select(func.max(FieldCandidate.run_id)).join(Page).where(Page.batch_id == batch.id))
+    latest_run_id = session.scalar(select(latest_candidate_run_id_query(batch.id)))
     pages = session.scalars(select(Page).where(Page.batch_id == batch.id).options(joinedload(Page.candidates).joinedload(FieldCandidate.decisions)).order_by(Page.page_number)).unique().all()
     rows: list[dict] = []
     audit: list[dict] = []

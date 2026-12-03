@@ -405,7 +405,10 @@ def extract_with_review_data(
                     'model_confidence': confidence if confidence != 'unknown' else 'low',
                     'source_pass': source_pass, 'row_legibility': 'partial',
                     'conflict': False,
-                    'reasons': (['no model confidence (Transcription Pearl)'] if pipeline == PEARL
+                    'reasons': ((['no model confidence (Transcription Pearl)']
+                                 + (['line number inferred from row order (Pearl transcript had none)']
+                                    if payload.get('pearl_line_numbers') == 'inferred' else []))
+                                if pipeline == PEARL
                                 else ['uncalibrated confidence'] if confidence != 'high' else []),
                     'evidence': {'confidence_probability': next((c.get('probabilities', {}).get(field) for c in payload['confidence'] if c['line_number']==raw['Line Number']), None)}})
         diagnostics = {k: payload[k] for k in ('usage', 'resolved_model', 'elapsed_seconds',
@@ -415,7 +418,7 @@ def extract_with_review_data(
         if pipeline == PEARL:
             # Keep Pearl's free text with the run so reviewers can audit the structuring step.
             diagnostics.update({k: payload.get(k) for k in (
-                'pearl_htr_transcript', 'pearl_corrected_transcript', 'pearl_deviations')})
+                'pearl_htr_transcript', 'pearl_corrected_transcript', 'pearl_line_numbers', 'pearl_deviations')})
         return payload['records'], diagnostics, candidates
     if client is None and strategy != "row_blocks":
         client = get_client()

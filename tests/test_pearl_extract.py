@@ -26,7 +26,7 @@ def fake_gateway(replies, calls):
 def test_pearl_runs_two_image_passes_then_text_only_structuring(tmp_path, monkeypatch):
     image = tmp_path / 'scan.jpg'
     Image.new('RGB', (20, 20), 'white').save(image)
-    rows = {'records': [{'Line Number': 1, 'Surname': 'Smith', 'Race': 'W'}]}
+    rows = {'line_numbers': 'transcribed', 'records': [{'Line Number': 1, 'Surname': 'Smith', 'Race': 'W'}]}
     calls = []
     monkeypatch.setattr(pearl_extract, 'request_json', fake_gateway(
         ['Transcription: 1 Smith W', 'Corrected Transcript: 1 Smith W', json.dumps(rows)], calls))
@@ -39,19 +39,77 @@ def test_pearl_runs_two_image_passes_then_text_only_structuring(tmp_path, monkey
     assert out['records'][0]['Race'] == 'White' and out['raw_records'][0]['Race'] == 'W'
     assert out['confidence'][0]['fields'] == {'Surname': 'unknown', 'Race': 'unknown'}
     assert out['usage'] == {'prompt_tokens': 30, 'completion_tokens': 15}
+    assert out['pearl_line_numbers'] == 'transcribed'
 
 
-def test_pearl_marker_missing_is_a_failed_read(tmp_path, monkeypatch):
+def _image(tmp_path):
     image = tmp_path / 'scan.jpg'
     Image.new('RGB', (20, 20), 'white').save(image)
-    monkeypatch.setattr(pearl_extract, 'request_json', fake_gateway(['no marker'], []))
-    with pytest.raises(ValueError, match='marker'):
+    return image
+
+
+def test_pearl_retries_a_reply_without_its_marker_then_fails(tmp_path, monkeypatch):
+    image = _image(tmp_path)
+    calls = []
+    monkeypatch.setattr(pearl_extract, 'request_json', fake_gateway(['no marker'] * 3, calls))
+    with pytest.raises(ValueError, match='Transcription Pearl pearl_htr reply lacked'):
         pearl_extract.extract(image, 1950, ['Surname'], 'pearl:@cat/m')
+    assert len(calls) == pearl_extract.MARKER_ATTEMPTS
+    rows = {'line_numbers': 'inferred', 'records': [{'Line Number': 1, 'Surname': 'Smith'}]}
+    calls = []
+    monkeypatch.setattr(pearl_extract, 'request_json', fake_gateway(
+        ['oops', 'Transcription: Smith', 'Corrected Transcript: Smith', json.dumps(rows)], calls))
+    out = pearl_extract.extract(image, 1950, ['Surname'], 'pearl:@cat/m')
+    assert len(calls) == 4 and out['pearl_line_numbers'] == 'inferred'
+
+
+@pytest.mark.parametrize('structured, message', [
+    ('{"records": [', 'invalid JSON'),
+    ('[]', 'no census records'),
+    (json.dumps({'records': [{'Line Number': 1, 'Surname': 'x'}]}), 'line numbers were transcribed'),
+    (json.dumps({'line_numbers': 'transcribed', 'records': ['row']}), 'non-object row'),
+    (json.dumps({'line_numbers': 'transcribed', 'records': [{'Line Number': 1, 'Surname': ['a', 'b']}]}), 'non-scalar'),
+    (json.dumps({'line_numbers': 'transcribed', 'records': [{'Line Number': 1, 'Surname': {'x': 1}}]}), 'non-scalar'),
+    (json.dumps({'line_numbers': 'transcribed', 'records': [{'Line Number': 1, 'Surname': 'a'},
+                                                            {'Line Number': '1', 'Surname': 'b'}]}), 'duplicate'),
+    (json.dumps({'line_numbers': 'transcribed', 'records': [{'Line Number': 'two', 'Surname': 'a'}]}), 'invalid line'),
+])
+def test_pearl_structuring_output_is_validated(tmp_path, monkeypatch, structured, message):
+    monkeypatch.setattr(pearl_extract, 'request_json', fake_gateway(
+        ['Transcription: x', 'Corrected Transcript: x', structured], []))
+    with pytest.raises(ValueError, match=message):
+        pearl_extract.extract(_image(tmp_path), 1950, ['Surname'], 'pearl:@cat/m')
+
+
+def test_pearl_failures_get_pearl_specific_guidance():
+    import sys
+    sys.path.insert(0, str(ROOT / 'src'))
+    from workbench.progress import classify_failure
+    failure = classify_failure("Transcription Pearl structuring step returned invalid JSON: Expecting ',' delimiter")
+    assert failure['kind'] == 'pearl_output' and 'Gemini' not in failure['message']
+
+
+def test_method_comparison_only_uses_scans_both_methods_completed():
+    cells = [{'year': 1950, 'model': '@a/claude', 'field': 'Age', 'match': True, 'ground_truth': 5, 'job': 1},
+             {'year': 1950, 'model': '@a/claude', 'field': 'Age', 'match': True, 'ground_truth': 5, 'job': 2},
+             {'year': 1950, 'model': 'pearl:@a/claude', 'field': 'Age', 'match': False, 'ground_truth': 5, 'job': 1}]
+    total = next(r for r in exporter.method_comparison({'cells': cells}) if r['field'] == 'All scored fields')
+    assert total['Our pipeline values checked'] == 1 and total['Pearl values checked'] == 1
+    assert total['Scans compared'] == 1 and total['Scans excluded (one method failed)'] == 1
+
+
+def test_formula_like_text_is_written_as_unchanged_text(tmp_path):
+    from openpyxl import Workbook, load_workbook
+    wb = Workbook()
+    exporter.table(wb, 'Cells', [{'extracted': '=HYPERLINK("x")'}])
+    wb.save(tmp_path / 'x.xlsx')
+    cell = load_workbook(tmp_path / 'x.xlsx')['Cells']['A2']
+    assert cell.value == '=HYPERLINK("x")' and cell.data_type == 's'
 
 
 def test_method_comparison_pairs_pearl_with_same_base_model():
-    cells = [{'year': 1950, 'model': '@a/claude', 'field': 'Age', 'match': True, 'ground_truth': 5},
-             {'year': 1950, 'model': 'pearl:@a/claude', 'field': 'Age', 'match': False, 'ground_truth': 5}]
+    cells = [{'year': 1950, 'model': '@a/claude', 'field': 'Age', 'match': True, 'ground_truth': 5, 'job': 1},
+             {'year': 1950, 'model': 'pearl:@a/claude', 'field': 'Age', 'match': False, 'ground_truth': 5, 'job': 1}]
     rows = exporter.method_comparison({'cells': cells})
     total = next(r for r in rows if r['field'] == 'All scored fields')
     assert total['Model used by both methods'] == 'claude'

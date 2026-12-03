@@ -306,6 +306,7 @@ def run(plan_path, output, execute=False, node=None, max_output_tokens=32000):
     # This changes only this process, not the user's workbench environment file.
     os.environ['PORTKEY_MAX_OUTPUT_TOKENS'] = str(max_output_tokens)
     get_provider_config()  # Validate before preflight or paid requests.
+    output = Path(output).resolve()  # Artifact paths must not depend on the working directory.
     plan = read_json(plan_path)
     if not plan['jobs']:
         return finish(plan_path, output, node)

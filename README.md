@@ -46,8 +46,11 @@ Each run also chooses a **pipeline**:
 
 `CENSUS_PIPELINE=default|pearl` in `.env` sets the preselected option; analysts
 can still choose either per run. Internally a Pearl run's model is
-`pearl:@catalog/model` (see `src/pipelines.py`), which keeps caches, history and
-review queues separate per pipeline. The ground-test CLI takes the same choice:
+`pearl:@catalog/model` (see `src/pipelines.py`), which keeps caches, run history
+and comparison columns separate per pipeline. A batch has one review queue: when
+one request starts several runs (both models and/or both pipelines), the first
+selection (default pipeline, primary model) feeds the review queue and exports;
+the others are comparison drafts shown under **Compare model drafts**. The ground-test CLI takes the same choice:
 `python scripts/census_ground_test.py prepare ... --pipeline default|pearl|both`.
 `PEARL_MAX_OUTPUT_TOKENS` sets Pearl's per-pass output allowance.
 

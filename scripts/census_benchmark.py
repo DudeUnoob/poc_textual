@@ -127,6 +127,9 @@ def run(plan_path, output, execute=False, limit=3):
     jobs=plan['jobs']
     models=plan['models']
     if not jobs or not models or len(set(models)) != len(models): raise ValueError('Need jobs and unique models')
+    for model in models:
+        if model.startswith(pearl_extract.PREFIX) and not pearl_extract.base_model(model).startswith('@'):
+            raise ValueError(f'Transcription Pearl needs a Portkey catalog model (@catalog/model), not {model}')
     if len(jobs)>limit: raise ValueError(f'{len(jobs)} pages exceeds --max-pages {limit}; increase explicitly for a full batch.')
     for job in jobs:
         if job['year']==1860: raise ValueError('1860 needs household alignment, not line numbers')
@@ -142,7 +145,9 @@ def run(plan_path, output, execute=False, limit=3):
             if job.get(key) and hashlib.sha256(Path(job[name]).read_bytes()).hexdigest()!=job[key]:
                 raise ValueError(f'Verified {name} changed; recheck page alignment before spending')
     config=get_provider_config()
-    print(f'{len(jobs)} verified pages x {len(models)} models = {len(jobs)*len(models)} page calls (up to {config.attempts} transport attempts each).')
+    calls = sum(3 if m.startswith(pearl_extract.PREFIX) else 1 for m in models) * len(jobs)
+    print(f'{len(jobs)} verified pages x {len(models)} models/pipelines = {calls} API calls '
+          f'(Transcription Pearl makes 3 per page; up to {config.attempts} transport attempts each).')
     if not execute: print('Plan is valid. Add --execute to call Portkey.');return
     output.mkdir(parents=True,exist_ok=True)
     summary,cells,failures=[],[],[]
@@ -156,7 +161,9 @@ def run(plan_path, output, execute=False, limit=3):
         for model in models:
             identity={'job':job,'model':model,'image_hash':hashlib.sha256(Path(job['image']).read_bytes()).hexdigest(),
                       'workbook_hash':hashlib.sha256(Path(job['workbook']).read_bytes()).hexdigest(),
-                      'extractor_hash':hashlib.sha256((ROOT/('src/pearl_extract.py' if model.startswith(pearl_extract.PREFIX) else 'src/portkey_extract.py')).read_bytes()).hexdigest(),
+                      'extractor_hash':hashlib.sha256(b''.join((ROOT/f).read_bytes() for f in (
+                          ['src/pearl_extract.py','src/portkey_extract.py','src/pipelines.py'] if model.startswith(pearl_extract.PREFIX)
+                          else ['src/portkey_extract.py']))).hexdigest(),
                       'normalizer_hash':hashlib.sha256((ROOT/'src/utils.py').read_bytes()).hexdigest(),
                       'provider_config':config.snapshot(model)}
             fingerprint=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()

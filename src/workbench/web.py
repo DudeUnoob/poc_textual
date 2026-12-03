@@ -24,7 +24,7 @@ from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal
 from .progress import now_iso, run_snapshot, update_progress
 from .schema import get_schema
 from .services import (QUEUE_STATUSES, apply_decision, batch_ready, create_export,
-                       import_files, queue_query, review_queue_count,
+                       import_files, latest_candidate_run_id_query, queue_query, review_queue_count,
                        review_row_count, update_page_manifest)
 
 TEMPLATES = Jinja2Templates(directory=str(__file__.replace("web.py", "templates")))
@@ -173,11 +173,15 @@ def batch_detail(request: Request, batch_id: int):
         if not batch:
             raise HTTPException(status_code=404, detail="Batch not found")
         ready, reason = batch_ready(batch)
-        runs = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id).order_by(ExtractionRun.created_at.desc())).all()
+        runs = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id).order_by(ExtractionRun.created_at.desc(), ExtractionRun.id.desc())).all()
+        review_run_id = session.scalar(select(latest_candidate_run_id_query(batch_id)))
+        active = [run for run in runs if run.status in ("queued", "running", "cancel_requested")]
+        current_runs = active or runs[:1]
+        earlier_runs = [run for run in runs if run not in current_runs]
         run_snapshots = {run.id: run_snapshot(session, run) for run in runs}
         queue_count = review_queue_count(session, batch_id)
         row_count = review_row_count(session, batch_id)
-        return TEMPLATES.TemplateResponse(request, "batch.html", {"batch": batch, "ready": ready, "reason": reason, "runs": runs, "run_snapshots": run_snapshots, "queue_count": queue_count, "row_count": row_count})
+        return TEMPLATES.TemplateResponse(request, "batch.html", {"batch": batch, "ready": ready, "reason": reason, "runs": runs, "current_runs": current_runs, "earlier_runs": earlier_runs, "review_run_id": review_run_id, "run_snapshots": run_snapshots, "queue_count": queue_count, "row_count": row_count})
 
 
 @app.get('/batches/{batch_id}/models')
@@ -278,10 +282,13 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'), pipeline: str 
         if not ready:
             raise HTTPException(status_code=400, detail=reason)
         total_pages = sum(1 for page in batch.pages if page.kind == "census")
-        for model in selected_models:
+        for index, model in enumerate(selected_models):
+            config = extraction_config(total_pages, model)
+            # The first selection (default pipeline, primary model) feeds the review queue;
+            # the rest of a multi-run request are side-by-side comparison drafts.
+            config["comparison_only"] = index > 0
             session.add(ExtractionRun(batch_id=batch.id, model=model,
-                prompt_version=settings.snapshot(model)['prompt_version'],
-                config=extraction_config(total_pages,model)))
+                prompt_version=settings.snapshot(model)['prompt_version'], config=config))
         session.commit()
         return RedirectResponse(f"/batches/{batch.id}", status_code=303)
 
