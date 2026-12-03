@@ -15,6 +15,7 @@ import os
 import secrets
 import time
 from collections import defaultdict, deque
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -111,10 +112,18 @@ def authenticate(session: Session, email: str, password: str) -> User | None:
 
 
 def safe_next(target: str | None) -> str:
-    """Only allow same-site relative redirects after sign-in."""
-    if target and target.startswith("/") and not target.startswith("//") and "\\" not in target:
-        return target
-    return "/"
+    """Only allow same-site relative redirects after sign-in.
+
+    Browsers strip tab, CR and LF from URLs, so "/\\t/host" would become the
+    protocol-relative "//host"; any whitespace or control character is refused.
+    """
+    if (not target or not target.startswith("/") or target.startswith("//") or "\\" in target
+            or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in target)):
+        return "/"
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc:
+        return "/"
+    return target
 
 
 def is_public(path: str) -> bool:

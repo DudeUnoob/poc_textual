@@ -15,3 +15,11 @@
 - **Cons:** Needs an occupied-line signal (second model pass or a reviewer page check), a new UI, and 1-2 PRs.
 - **Context:** src/portkey_extract.py:109 accepts lines 1-100; the review UI edits only emitted candidates. Measure omission rate on 11-2A ground truth with compare.py first.
 - **Depends on / blocked by:** Release gate (PR 6b).
+
+## Postgres move for the shared review workspace
+- **What:** When the workbench moves to RDS Postgres, switch row claims to `SELECT … FOR UPDATE SKIP LOCKED`, adopt Alembic for migrations (replacing `src/workbench/migrations.py`), and optionally wake snapshot streams with `LISTEN/NOTIFY` instead of the 1 s poll.
+- **Why:** The shared-workspace design (`.agents/artifacts/realtime-review-workspaces/05-tdd-realtime-review-workspaces.md`) uses SQLite `BEGIN IMMEDIATE` and a hand-rolled migration list; these are the only parts that change on Postgres.
+- **Pros:** Concurrent claims without a global write lock; standard migration tooling for expand/contract deploys.
+- **Cons:** Alembic setup and a one-time conversion of the hand-rolled migrations.
+- **Context:** See the TDD's Program Design ("Claims", "Migrations") and docs/AWS_MIGRATION_PLAN.md D-QUEUE and D-DEPLOY-SCHEMA.
+- **Depends on / blocked by:** The RDS migration in docs/AWS_MIGRATION_PLAN.md.

@@ -17,7 +17,6 @@
     <div class="decision-heading"><div><span class="eyebrow">AI draft</span><h2>{{ candidate.raw_value if candidate.raw_value is not none else 'No value detected' }}</h2></div><span class="confidence confidence-{{ candidate.model_confidence }}">{{ candidate.model_confidence }}</span></div>
     <dl><dt>Normalized value</dt><dd>{{ candidate.normalized_value if candidate.normalized_value is not none else '—' }}</dd><dt>Why this needs review</dt><dd>{{ review_reasons|join('; ') or 'Quality-control sample' }}</dd><dt>Extraction source</dt><dd>{{ candidate.source_pass|replace('_', ' ') }} · row {{ candidate.row_legibility }}</dd></dl>
     <form method="post" action="/candidates/{{ candidate.id }}/decision" data-review-form>
-
       <label>Best reading<input name="value" value="{{ candidate.normalized_value or '' }}" data-review-value></label>
       <details class="rationale-field"><summary>Add a rationale</summary><label>Decision note (optional)<textarea name="rationale" rows="2" placeholder="Why you changed or deferred this field"></textarea></label></details>
       <div class="decision-actions">

@@ -25,12 +25,25 @@ cat > /opt/census/refresh-env.sh <<'SCRIPT'
 # Rebuilds /opt/census/.env from SSM (secrets) and fixed non-secret values.
 set -euo pipefail
 export AWS_DEFAULT_REGION="${region}"
-get() { aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text; }
+# Fails on a missing, unreadable or empty parameter. Each value is read into a
+# variable first: a failed `$(get ...)` inside an echo argument would not stop
+# `set -e`, and the old .env would be replaced with blank secrets.
+get() {
+  local value
+  value=$(aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text) \
+    || { echo "refresh-env: cannot read SSM parameter $1" >&2; exit 1; }
+  if [ -z "$value" ] || [ "$value" = "None" ]; then
+    echo "refresh-env: SSM parameter $1 is empty" >&2; exit 1
+  fi
+  printf '%s' "$value"
+}
+portkey_api_key=$(get /census/portkey_api_key)
+secret_key=$(get /census/secret_key)
 umask 077
 tmp=$(mktemp /opt/census/.env.XXXXXX)
 {
-  echo "PORTKEY_API_KEY=$(get /census/portkey_api_key)"
-  echo "WORKBENCH_SECRET_KEY=$(get /census/secret_key)"
+  echo "PORTKEY_API_KEY=$portkey_api_key"
+  echo "WORKBENCH_SECRET_KEY=$secret_key"
   echo "CENSUS_PROVIDER=portkey"
   echo "PORTKEY_MODEL=${portkey_model}"
   echo "PORTKEY_COMPARISON_MODEL=${portkey_comparison_model}"

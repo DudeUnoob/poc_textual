@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.sse import EventSourceResponse, ServerSentEvent
@@ -18,8 +19,6 @@ from sqlalchemy import text
 from provider_config import get_provider_config, require_credentials
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
-
-from urllib.parse import quote
 
 from . import auth
 from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db

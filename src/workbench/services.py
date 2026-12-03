@@ -302,6 +302,37 @@ def canonical_value(candidate: FieldCandidate) -> str | None:
     return None
 
 
+# Spreadsheet apps evaluate cells that start with these characters as formulas.
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value):
+    """Prefix formula-like text with ' so CSV readers show it instead of evaluating it.
+
+    A single character (for example a lone "-" ditto mark) cannot form a formula
+    and is left exactly as reviewed.
+    """
+    if isinstance(value, str) and len(value) > 1 and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def _write_literal_xlsx(path: Path, rows: list[dict]) -> None:
+    """Write rows to XLSX with every text cell stored as a literal string, never a formula."""
+    from openpyxl import Workbook
+    workbook = Workbook()
+    sheet = workbook.active
+    if rows:
+        header = list(rows[0].keys())
+        sheet.append(header)
+        for row_index, row in enumerate(rows, start=2):
+            for col_index, key in enumerate(header, start=1):
+                cell = sheet.cell(row=row_index, column=col_index, value=row.get(key))
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
+    workbook.save(path)
+
+
 def create_export(session: Session, batch: Batch) -> Export:
     schema = get_schema(batch.census_year)
     version = (session.scalar(select(Export.version).where(Export.batch_id == batch.id).order_by(Export.version.desc())) or 0) + 1
@@ -336,8 +367,9 @@ def create_export(session: Session, batch: Batch) -> Export:
             row = {"Page Number": page.page_number, "Line Number": line}
             row.update({field: values.get(field) for field in schema.fields})
             rows.append(row)
-    pd.DataFrame(rows).to_csv(target / "reviewed_records.csv", index=False)
-    pd.DataFrame(rows).to_excel(target / "reviewed_records.xlsx", index=False)
+    pd.DataFrame([{key: _csv_safe(value) for key, value in row.items()} for row in rows]).to_csv(
+        target / "reviewed_records.csv", index=False)
+    _write_literal_xlsx(target / "reviewed_records.xlsx", rows)
     (target / "reviewed_records.json").write_text(json.dumps(rows, indent=2, default=str))
     summary = {"batch_id": batch.id, "extraction_run_id": latest_run_id, "version": version, "created_at": datetime.utcnow().isoformat(), "rows": len(rows), "unresolved_fields": unresolved, "schema_year": batch.census_year}
     (target / "audit.json").write_text(json.dumps({"summary": summary, "fields": audit}, indent=2, default=str))

@@ -110,8 +110,63 @@ def test_repeated_failures_are_throttled(client):
     assert blocked.status_code == 401 and "Too many failed attempts" in blocked.text
 
 
+def test_throttle_window_expires_and_success_resets_the_count():
+    from workbench import auth
+    from workbench.db import SessionLocal
+    from workbench.users import add_user
+    password = add_user("window@example.edu")
+    with SessionLocal() as session:
+        for _ in range(auth.MAX_FAILURES - 1):
+            assert auth.authenticate(session, "window@example.edu", "wrong-password-here") is None
+        # A success below the limit clears the failures, so the next miss starts a fresh count.
+        assert auth.authenticate(session, "window@example.edu", password) is not None
+        assert auth.authenticate(session, "window@example.edu", "wrong-password-here") is None
+        assert not auth.throttled("window@example.edu")
+        for _ in range(auth.MAX_FAILURES):
+            auth.authenticate(session, "window@example.edu", "wrong-password-here")
+    assert auth.throttled("window@example.edu")
+    assert not auth.throttled("window@example.edu", now=time.time() + auth.FAILURE_WINDOW + 1)
+
+
+def test_session_cookie_is_secure_when_configured(client, monkeypatch):
+    from workbench import auth
+    from workbench.users import add_user
+    monkeypatch.setattr(auth, "COOKIE_SECURE", True)
+    password = add_user("secure-cookie@example.edu")
+    response = _sign_in(client, "secure-cookie@example.edu", password)
+    assert response.status_code == 303
+    assert "secure" in [part.strip() for part in response.headers["set-cookie"].lower().split(";")]
+
+
+def test_wrong_current_password_is_refused_and_keeps_the_old_one(client):
+    from workbench.users import add_user
+    password = add_user("wrongcur@example.edu")
+    _sign_in(client, "wrongcur@example.edu", password)
+    refused = client.post("/account/password", data={"current": "not-my-password", "new": "a-much-longer-password",
+                                                     "confirm": "a-much-longer-password"})
+    assert refused.status_code == 400 and "Current password is incorrect" in refused.text
+    assert client.get("/", headers={"accept": "text/html"}, follow_redirects=False).status_code == 200
+    fresh = TestClient(client.app)
+    assert _sign_in(fresh, "wrongcur@example.edu", password).status_code == 303
+
+
+def test_logout_clears_the_cookie_and_signs_the_browser_out(client):
+    from workbench.users import add_user
+    password = add_user("logout@example.edu")
+    _sign_in(client, "logout@example.edu", password)
+    response = client.post("/logout", follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/login"
+    cleared = response.headers["set-cookie"].lower()
+    assert cleared.startswith("census_session=") and ("max-age=0" in cleared or "expires=" in cleared)
+    assert client.get("/", headers={"accept": "text/html"}, follow_redirects=False).status_code == 303
+
+
 @pytest.mark.parametrize("target,expected", [
-    ("/batches/3", "/batches/3"), ("//evil.example", "/"), ("https://evil.example", "/"), ("/\\evil", "/"), (None, "/"),
+    ("/batches/3", "/batches/3"), ("/batches/3?page=2", "/batches/3?page=2"),
+    ("//evil.example", "/"), ("https://evil.example", "/"), ("/\\evil", "/"), (None, "/"),
+    # Browsers strip tab, CR and LF from URLs, so "/\t/host" becomes protocol-relative "//host".
+    ("/\t/evil.example", "/"), ("/\n/evil.example", "/"), ("/\r/evil.example", "/"), ("/ /evil.example", "/"),
+    ("/%09/evil.example", "/%09/evil.example"),  # percent-encoded stays a same-site path
 ])
 def test_post_login_redirect_stays_on_site(target, expected):
     from workbench.auth import safe_next
