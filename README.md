@@ -29,6 +29,34 @@ inspect corresponding scan, line and field values. The normal review queue uses
 the latest run with saved candidates; earlier drafts and reviewer decisions are
 preserved. Model agreement and model confidence do not establish correctness.
 
+### Extraction pipeline: default or Transcription Pearl
+
+Each run also chooses a **pipeline**:
+
+- **Default structured pipeline**: one image call per page returns structured
+  rows with per-field confidence (`src/portkey_extract.py`).
+- **Transcription Pearl pipeline**: the two-pass method of
+  [Transcription Pearl](https://github.com/mhumphries2323/Transcription_Pearl)
+  1.0 beta (Humphries & Leddy 2024, CC BY-NC 4.0). Its default prompts transcribe the
+  page, correct the draft against the image, then a text-only step maps the text
+  to fields (`src/pearl_extract.py`). Pearl reports no confidence, so every Pearl
+  field goes to human review and is never auto-accepted.
+- **Both pipelines** queues one run per pipeline, so **Compare model drafts**
+  shows default and Pearl readings side by side.
+
+`CENSUS_PIPELINE=default|pearl` in `.env` sets the preselected option; analysts
+can still choose either per run. Internally a Pearl run's model is
+`pearl:@catalog/model` (see `src/pipelines.py`), which keeps caches, run history
+and comparison columns separate per pipeline. A batch has one review queue: when
+one request starts several runs (both models and/or both pipelines), the first
+selection (default pipeline, primary model) feeds the review queue and exports;
+the others are comparison drafts shown under **Compare model drafts**. If the
+first run has no saved pages yet, the queue temporarily uses a comparison draft;
+once the first run saves pages (for example after Resume), the queue and exports
+return to it, and decisions made on the fallback draft are not exported. The ground-test CLI takes the same choice:
+`python scripts/census_ground_test.py prepare ... --pipeline default|pearl|both`.
+`PEARL_MAX_OUTPUT_TOKENS` sets Pearl's per-pass output allowance.
+
 The browser's evidence crops and review schema currently support 1950 only.
 Cross-decade ground-truth tests use the benchmark CLI below. Portkey predictions
 remain subject to human review; Gemini calibration bands cannot authorize them

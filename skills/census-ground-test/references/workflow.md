@@ -127,3 +127,19 @@ do not add their counts. Extra predictions count as errors. Missing people have
 no confidence score and remain a separate risk. Bootstrap intervals resample
 whole scans and are withheld below five scans per stratum. Five is a reporting
 floor, not proof of generalizability. No automation policy is validated here.
+
+## Transcription Pearl comparison arm
+
+To compare against Transcription Pearl 1.0 beta (Humphries & Leddy 2024,
+CC BY-NC 4.0), add `pearl:@catalog/model` entries to the plan's `models`
+next to the structured-pipeline models, e.g. `pearl:@your_anthropic_catalog/claude-opus-5-5`.
+`src/pearl_extract.py` runs Pearl's default HTR prompt and default correction
+prompt verbatim on the same scan bytes, then a text-only step (no image) copies
+the corrected transcript into the scored fields. Pearl reports no confidence;
+its values are labelled `unknown`. Deviations (current models, no temperature,
+larger output allowance via `PEARL_MAX_OUTPUT_TOKENS`) are listed in the module
+and in the workbook's Read first tab. The workbook gains Method comparison and
+Pearl transcripts tabs. Same jobs, fields and scorer as the other arms.
+
+Without the Codex Node runtime, `finish` writes the workbook with
+`scripts/export_audit_xlsx.py` (openpyxl), which mirrors `export_benchmark.mjs`.
