@@ -115,3 +115,11 @@ def test_method_comparison_pairs_pearl_with_same_base_model():
     assert total['Model used by both methods'] == 'claude'
     assert total['Agreement delta (ours - Pearl)'] == 1
     assert exporter.display('pearl:@a/claude') == 'Transcription Pearl (claude)'
+
+
+def test_model_run_by_only_one_method_is_listed_not_dropped():
+    cells = [{'year': 1950, 'model': 'pearl:@a/claude', 'field': 'Age', 'match': True, 'ground_truth': 5, 'job': 1}]
+    rows = exporter.method_comparison({'cells': cells + [
+        {'year': 1950, 'model': '@b/gpt', 'field': 'Age', 'match': True, 'ground_truth': 5, 'job': 1}]})
+    lone = [r for r in rows if r['Model used by both methods'] == 'claude']
+    assert len(lone) == 1 and lone[0]['Scans compared'] == 0 and 'Only one method' in lone[0]['Note']

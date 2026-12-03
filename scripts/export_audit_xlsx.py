@@ -120,11 +120,15 @@ def method_comparison(report):
         groups[(c['year'], base, 'All scored fields', method)].append(c)
     out = []
     order = ['All scored fields'] + list(dict.fromkeys(c['field'] for c in cells))
-    for year in sorted({k[0] for k in groups}):
-        for base in sorted({k[1] for k in groups}):
+    for year in sorted({k[0] for k in done}):
+        for base in sorted({k[1] for k in done}):
             for field in order:
                 s, p = groups.get((year, base, field, 'structured'), []), groups.get((year, base, field, 'pearl'), [])
                 if not s and not p:
+                    if field == 'All scored fields' and (done[(year, base, 'structured')] or done[(year, base, 'pearl')]):
+                        out.append({'year': year, 'Model used by both methods': base, 'field': field, 'Scans compared': 0,
+                                    'Scans excluded (one method failed)': len(done[(year, base, 'structured')] | done[(year, base, 'pearl')]),
+                                    'Note': 'Only one method ran or completed for this model; nothing to compare.'})
                     continue
                 rate = lambda g: sum(c['match'] for c in g) / len(g) if g else None
                 nb = lambda g: rate([c for c in g if c.get('ground_truth') not in (None, '')])
@@ -222,6 +226,9 @@ def export(report, output):
         notes.append('Extra rows count as errors in every field. The structured pipeline is told to keep explicit vacant-dwelling lines; '
                      'the cleaned workbook omits them, so most of its extra rows are blank vacant lines. Compare nonblank agreement as well as overall agreement.')
         notes.append('Pearl text is mapped to fields without the image; ditto dashes that Pearl leaves unresolved become blank surnames there.')
+        if any(r.get('Line numbers', '').startswith('not recorded') for r in pearl_transcripts(report)):
+            notes.append('Some Pearl results were produced by an earlier pearl_extract version (before marker retries, stricter '
+                         'output checks and the line-number flag). Their scores are as produced; rerun to apply the current version.')
     table(wb, 'Run notes', [{'Note': n} for n in notes]).column_dimensions['A'].width = 110
     table(wb, 'Failures', report['failures'])
     if pearl:

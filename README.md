@@ -50,7 +50,10 @@ can still choose either per run. Internally a Pearl run's model is
 and comparison columns separate per pipeline. A batch has one review queue: when
 one request starts several runs (both models and/or both pipelines), the first
 selection (default pipeline, primary model) feeds the review queue and exports;
-the others are comparison drafts shown under **Compare model drafts**. The ground-test CLI takes the same choice:
+the others are comparison drafts shown under **Compare model drafts**. If the
+first run has no saved pages yet, the queue temporarily uses a comparison draft;
+once the first run saves pages (for example after Resume), the queue and exports
+return to it, and decisions made on the fallback draft are not exported. The ground-test CLI takes the same choice:
 `python scripts/census_ground_test.py prepare ... --pipeline default|pearl|both`.
 `PEARL_MAX_OUTPUT_TOKENS` sets Pearl's per-pass output allowance.
 

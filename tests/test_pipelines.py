@@ -232,3 +232,25 @@ def test_benchmark_rejects_pearl_without_catalog_model(tmp_path):
     plan.write_text(json.dumps({'models': ['pearl:gemini-3.5-flash'], 'jobs': [{'year': 1950}]}))
     with pytest.raises(ValueError, match='catalog model'):
         census_benchmark.run(plan, tmp_path / 'out')
+
+
+def test_failed_review_source_run_keeps_its_resume_card(monkeypatch):
+    monkeypatch.setenv('PORTKEY_API_KEY', 'test-secret')
+    monkeypatch.setenv('PORTKEY_MODEL', '@anthropic-test/vision')
+    monkeypatch.setenv('PORTKEY_COMPARISON_MODEL', '@openai-test/vision')
+    from workbench.web import app
+    from workbench.db import Batch, Page, ExtractionRun, FieldCandidate, SessionLocal
+    with TestClient(app) as client:
+        batch_id, page_id = _batch(SessionLocal, Batch, Page)
+        with SessionLocal() as session:
+            source = ExtractionRun(batch_id=batch_id, model='@anthropic-test/vision', status='failed',
+                                   config={'comparison_only': False, 'progress': {}})
+            draft = ExtractionRun(batch_id=batch_id, model='pearl:@anthropic-test/vision', status='completed',
+                                  config={'comparison_only': True, 'progress': {}})
+            session.add_all([source, draft]); session.flush()
+            session.add(FieldCandidate(run_id=source.id, page_id=page_id, line_number=1, field_name='Surname',
+                                       raw_value='Jones', normalized_value='Jones', model_confidence='low',
+                                       source_pass='portkey_full_page', row_legibility='partial'))
+            session.commit(); source_id = source.id
+        page = client.get(f'/batches/{batch_id}').text
+        assert f'data-run-id="{source_id}"' in page and f'/runs/{source_id}/resume' in page

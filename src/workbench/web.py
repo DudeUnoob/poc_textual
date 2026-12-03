@@ -177,6 +177,9 @@ def batch_detail(request: Request, batch_id: int):
         review_run_id = session.scalar(select(latest_candidate_run_id_query(batch_id)))
         active = [run for run in runs if run.status in ("queued", "running", "cancel_requested")]
         current_runs = active or runs[:1]
+        review_run = next((run for run in runs if run.id == review_run_id), None)
+        if review_run and review_run.status == "failed" and review_run not in current_runs:
+            current_runs.append(review_run)
         earlier_runs = [run for run in runs if run not in current_runs]
         run_snapshots = {run.id: run_snapshot(session, run) for run in runs}
         queue_count = review_queue_count(session, batch_id)
