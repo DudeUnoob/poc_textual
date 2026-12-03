@@ -26,9 +26,10 @@ import time
 from pathlib import Path
 from PIL import Image
 from portkey_extract import request_json
+from pipelines import PEARL_PREFIX, split
 from utils import normalize_gender, normalize_race, normalize_marital_status
 
-PREFIX = 'pearl:'
+PREFIX = PEARL_PREFIX
 
 # Verbatim from TranscriptionPearl_beta-2024111.py restore_defaults().
 HTR_SYSTEM = '''Your task is to accurately transcribe handwritten historical documents, minimizing the CER and WER. Work character by character, word by word, line by line, transcribing the text exactly as it appears on the page. To maintain the authenticity of the historical text, retain spelling errors, grammar, syntax, and punctuation as well as line breaks. Transcribe all the text on the page including headers, footers, marginalia, insertions, page numbers, etc. If these are present, insert them where indicated by the author (as applicable). In your response, write: "Transcription:" followed only by your accurate transcription'''
@@ -49,7 +50,7 @@ DEVIATIONS = [
 
 
 def base_model(model):
-    return model[len(PREFIX):] if model.startswith(PREFIX) else model
+    return split(model)[1]
 
 
 def _chat(model, system, content, max_tokens, event_callback, source):

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 from dotenv import load_dotenv
+from pipelines import PEARL, default_pipeline, is_catalog_model, split
 
 load_dotenv(Path(__file__).resolve().parents[1] / '.env')
 
@@ -28,7 +29,7 @@ class ProviderConfig:
 
     def snapshot(self, model=None):
         selected = model or self.model
-        if selected.startswith('pearl:'):
+        if split(selected)[0] == PEARL:
             return {'provider': 'portkey', 'model': selected,
                     'strategy': 'transcription_pearl_two_pass+text_structuring', 'gateway': self.gateway,
                     'timeout_seconds': self.timeout, 'max_attempts': self.attempts,
@@ -51,6 +52,7 @@ def get_provider_config():
     for model in (primary, comparison):
         if not model.startswith('@') or '/' not in model or not all(model[1:].split('/', 1)):
             raise ValueError('Portkey models must use @catalog-slug/model syntax')
+    default_pipeline()  # Reject an invalid CENSUS_PIPELINE before any run is queued.
     gateway = os.environ.get('PORTKEY_BASE_URL', 'https://api.portkey.ai/v1').rstrip('/')
     url = urlsplit(gateway)
     if url.scheme != 'https' or not url.netloc or url.username or url.password or url.query or url.fragment:
@@ -58,14 +60,18 @@ def get_provider_config():
     timeout = float(os.environ.get('PORTKEY_TIMEOUT_SECONDS', '240'))
     attempts = int(os.environ.get('PORTKEY_MAX_ATTEMPTS', '3'))
     tokens = int(os.environ.get('PORTKEY_MAX_OUTPUT_TOKENS', '16000'))
-    if not 1 <= timeout <= 1800 or not 1 <= attempts <= 5 or not 256 <= tokens <= 128000:
+    pearl_tokens = int(os.environ.get('PEARL_MAX_OUTPUT_TOKENS', '16000'))
+    if not 1 <= timeout <= 1800 or not 1 <= attempts <= 5 or not 256 <= tokens <= 128000 or not 256 <= pearl_tokens <= 128000:
         raise ValueError('Invalid Portkey timeout, retry count or output token limit')
     return ProviderConfig(provider, primary if provider == 'portkey' else os.environ.get('GEMINI_MODEL','gemini-3.5-flash'),
                           primary, comparison, gateway, timeout, attempts, tokens)
 
 
 def require_credentials(model):
-    if model.startswith('@'):
+    pipeline, base = split(model)
+    if pipeline == PEARL and not base.startswith('@'):
+        raise RuntimeError('Transcription Pearl runs need a Portkey catalog model (@catalog/model).')
+    if is_catalog_model(model):
         if not credential('PORTKEY_API_KEY'):
             raise RuntimeError('PORTKEY_API_KEY is not configured. Set it in .env or use PORTKEY_API_KEY_FILE.')
     else:

@@ -29,6 +29,28 @@ inspect corresponding scan, line and field values. The normal review queue uses
 the latest run with saved candidates; earlier drafts and reviewer decisions are
 preserved. Model agreement and model confidence do not establish correctness.
 
+### Extraction pipeline: default or Transcription Pearl
+
+Each run also chooses a **pipeline**:
+
+- **Default structured pipeline**: one image call per page returns structured
+  rows with per-field confidence (`src/portkey_extract.py`).
+- **Transcription Pearl pipeline**: the two-pass method of
+  [Transcription Pearl](https://github.com/mhumphries2323/Transcription_Pearl)
+  1.0 beta (Humphries & Leddy 2024, CC BY-NC 4.0). Its default prompts transcribe the
+  page, correct the draft against the image, then a text-only step maps the text
+  to fields (`src/pearl_extract.py`). Pearl reports no confidence, so every Pearl
+  field goes to human review and is never auto-accepted.
+- **Both pipelines** queues one run per pipeline, so **Compare model drafts**
+  shows default and Pearl readings side by side.
+
+`CENSUS_PIPELINE=default|pearl` in `.env` sets the preselected option; analysts
+can still choose either per run. Internally a Pearl run's model is
+`pearl:@catalog/model` (see `src/pipelines.py`), which keeps caches, history and
+review queues separate per pipeline. The ground-test CLI takes the same choice:
+`python scripts/census_ground_test.py prepare ... --pipeline default|pearl|both`.
+`PEARL_MAX_OUTPUT_TOKENS` sets Pearl's per-pass output allowance.
+
 The browser's evidence crops and review schema currently support 1950 only.
 Cross-decade ground-truth tests use the benchmark CLI below. Portkey predictions
 remain subject to human review; Gemini calibration bands cannot authorize them

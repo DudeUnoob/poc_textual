@@ -16,6 +16,7 @@ from fastapi.templating import Jinja2Templates
 from PIL import Image
 from sqlalchemy import text
 from provider_config import get_provider_config, require_credentials
+import pipelines
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
@@ -27,6 +28,10 @@ from .services import (QUEUE_STATUSES, apply_decision, batch_ready, create_expor
                        review_row_count, update_page_manifest)
 
 TEMPLATES = Jinja2Templates(directory=str(__file__.replace("web.py", "templates")))
+TEMPLATES.env.filters["run_label"] = pipelines.label
+TEMPLATES.env.globals.update(is_catalog_model=pipelines.is_catalog_model,
+                             pipeline_options=pipelines.PIPELINES,
+                             default_pipeline=pipelines.default_pipeline)
 STATIC_DIR = __file__.replace("web.py", "static")
 DEFAULT_MODEL = get_provider_config().portkey_model
 
@@ -36,7 +41,8 @@ def extraction_config(total_pages: int, model: str | None = None) -> dict:
     selected = model or DEFAULT_MODEL
     return {
         **get_provider_config().snapshot(selected),
-        "use_crops": not selected.startswith('@'), "expected_lines": 30,
+        "pipeline": pipelines.split(selected)[0],
+        "use_crops": not pipelines.is_catalog_model(selected), "expected_lines": 30,
         "n_blocks": 3, "parallelism": 3,
         "progress": {
             "phase": "queued", "message": "Waiting for the local extraction worker",
@@ -176,18 +182,20 @@ def batch_detail(request: Request, batch_id: int):
 
 @app.get('/batches/{batch_id}/models')
 def compare_model_drafts(request: Request, batch_id: int, page: int = 1):
+    """Side-by-side drafts for every configured pipeline x model that has a run."""
     if page < 1:
         raise HTTPException(status_code=400, detail='Page must be positive')
-    settings = get_provider_config()
-    models = [settings.portkey_model, settings.comparison_model]
     with SessionLocal() as session:
         batch = session.get(Batch, batch_id)
         if not batch:
             raise HTTPException(status_code=404, detail='Batch not found')
         latest = [session.scalar(select(ExtractionRun).where(ExtractionRun.batch_id==batch_id,
-                  ExtractionRun.model==model).order_by(ExtractionRun.id.desc())) for model in models]
+                  ExtractionRun.model==model).order_by(ExtractionRun.id.desc())) for model in configured_run_models()]
+        # Configured columns always show (possibly "No run queued"); unused Pearl columns are hidden.
+        runs = [run for idx, run in enumerate(latest) if run or idx < 2]
+        models = [run.model if run else configured_run_models()[idx] for idx, run in enumerate(runs)]
         grouped = {}
-        for idx, run in enumerate(latest):
+        for idx, run in enumerate(runs):
             if not run:
                 continue
             candidates = session.scalars(select(FieldCandidate).where(FieldCandidate.run_id==run.id)
@@ -195,12 +203,19 @@ def compare_model_drafts(request: Request, batch_id: int, page: int = 1):
             for candidate in candidates:
                 key=(candidate.page_id,candidate.line_number,candidate.field_name)
                 row=grouped.setdefault(key,{'page_number':candidate.page.page_number,'page_id':candidate.page_id,
-                    'line':candidate.line_number,'field':candidate.field_name,'primary':None,'comparison':None})
-                row['primary' if idx==0 else 'comparison']=candidate
+                    'line':candidate.line_number,'field':candidate.field_name,'drafts':[None]*len(runs)})
+                row['drafts'][idx]=candidate
         rows=sorted(grouped.values(),key=lambda r:(r['page_number'] or 0,r['line'],r['field']))
         total=len(rows)
         return TEMPLATES.TemplateResponse(request,'model_comparison.html',{'batch':batch,'models':models,
-            'runs':latest,'rows':rows[(page-1)*100:page*100],'page':page,'total':total,'has_next':page*100<total})
+            'runs':runs,'rows':rows[(page-1)*100:page*100],'page':page,'total':total,'has_next':page*100<total})
+
+
+def configured_run_models() -> list[str]:
+    """Primary/comparison models under the default pipeline, then under Pearl."""
+    settings = get_provider_config()
+    bases = [settings.portkey_model, settings.comparison_model]
+    return [pipelines.compose(pipeline, base) for pipeline in (pipelines.DEFAULT, pipelines.PEARL) for base in bases]
 
 
 @app.post("/pages/{page_id}/manifest")
@@ -237,15 +252,19 @@ def remove_import_error(page_id: int):
 
 
 @app.post("/batches/{batch_id}/runs")
-def queue_run(batch_id: int, model_choice: str = Form('primary')):
+def queue_run(batch_id: int, model_choice: str = Form('primary'), pipeline: str | None = Form(None)):
     settings = get_provider_config()
     choices = {'primary':[settings.portkey_model], 'comparison':[settings.comparison_model],
                'both':[settings.portkey_model,settings.comparison_model]}
     if model_choice not in choices:
         raise HTTPException(status_code=400, detail='Choose primary, comparison or both models')
-    selected_models=choices[model_choice]
-    if len(set(selected_models))!=len(selected_models):
+    if len(set(choices[model_choice]))!=len(choices[model_choice]):
         raise HTTPException(status_code=400, detail='Comparison requires two distinct configured models')
+    try:
+        selected_pipelines = pipelines.selection(pipeline or pipelines.default_pipeline())
+        selected_models = [pipelines.compose(p, base) for p in selected_pipelines for base in choices[model_choice]]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     try:
         for model in selected_models:
             require_credentials(model)
@@ -289,7 +308,7 @@ def resume_run(run_id: int):
 @app.post("/runs/{run_id}/switch-to-fast")
 def switch_to_fast_run(run_id: int):
     """Preserve the old audit run and queue a calibrated low-latency extraction."""
-    if DEFAULT_MODEL.startswith('@'):
+    if pipelines.is_catalog_model(DEFAULT_MODEL):
         raise HTTPException(status_code=400, detail='Fast Gemini switching is unavailable in Portkey mode. Start a new configured run instead.')
     with SessionLocal() as session:
         run = session.get(ExtractionRun, run_id)

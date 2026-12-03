@@ -1,0 +1,169 @@
+"""Choosing the default structured pipeline or Transcription Pearl end to end."""
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import select
+
+import pipelines
+
+sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
+import census_ground_test as intake
+
+
+def test_model_string_round_trips_pipeline_and_base_model():
+    assert pipelines.split('@cat/m') == ('default', '@cat/m')
+    assert pipelines.split('pearl:@cat/m') == ('pearl', '@cat/m')
+    assert pipelines.compose('pearl', '@cat/m') == 'pearl:@cat/m'
+    assert pipelines.compose('default', '@cat/m') == '@cat/m'
+    assert pipelines.is_catalog_model('pearl:@cat/m') and not pipelines.is_catalog_model('gemini-3.5-flash')
+    assert pipelines.label('pearl:@cat/claude-opus-5-5') == 'Transcription Pearl · claude-opus-5-5'
+    assert pipelines.selection('both') == ['default', 'pearl']
+    with pytest.raises(ValueError):
+        pipelines.compose('pearl', 'pearl:@cat/m')
+    with pytest.raises(ValueError):
+        pipelines.selection('gemini')
+
+
+def test_invalid_default_pipeline_is_rejected(monkeypatch):
+    from provider_config import get_provider_config
+    monkeypatch.setenv('CENSUS_PIPELINE', 'perl')
+    with pytest.raises(ValueError, match='CENSUS_PIPELINE'):
+        get_provider_config()
+
+
+def test_pearl_credentials_follow_portkey_not_legacy_gemini(monkeypatch):
+    from provider_config import require_credentials
+    monkeypatch.setenv('CENSUS_PROVIDER', 'gemini')
+    monkeypatch.delenv('PORTKEY_API_KEY', raising=False)
+    monkeypatch.delenv('PORTKEY_API_KEY_FILE', raising=False)
+    with pytest.raises(RuntimeError, match='PORTKEY_API_KEY'):
+        require_credentials('pearl:@cat/m')
+    with pytest.raises(RuntimeError, match='catalog model'):
+        require_credentials('pearl:gemini-3.5-flash')
+    monkeypatch.setenv('PORTKEY_API_KEY', 'test-secret')
+    require_credentials('pearl:@cat/m')
+
+
+def test_review_data_routes_pearl_runs_to_pearl_extractor(tmp_path, monkeypatch):
+    import extract
+    import pearl_extract
+    import portkey_extract
+    image = tmp_path / 'page.jpg'
+    Image.new('RGB', (10, 10), 'white').save(image)
+    seen = {}
+
+    def fake_pearl(image_path, year, fields, model, event_callback=None):
+        seen['model'], seen['fields'] = model, fields
+        row = {'Line Number': 1, **{f: None for f in fields}, 'Surname': 'Jones'}
+        return {'raw_records': [row], 'records': [row],
+                'confidence': [{'line_number': 1, 'fields': {f: 'unknown' for f in fields}, 'probabilities': {}}],
+                'usage': {}, 'resolved_model': 'm', 'elapsed_seconds': 1, 'image_sha256': 'x',
+                'prompt_sha256': 'y', 'request_id': 'r', 'pearl_htr_transcript': 'draft',
+                'pearl_corrected_transcript': 'final', 'pearl_deviations': ['d']}
+    monkeypatch.setattr(pearl_extract, 'extract', fake_pearl)
+    monkeypatch.setattr(portkey_extract, 'extract', lambda *a, **k: pytest.fail('default pipeline must not run'))
+    records, diagnostics, candidates = extract.extract_with_review_data(str(image), 1950, model='pearl:@cat/m')
+    assert seen['model'] == 'pearl:@cat/m' and 'Surname' in seen['fields']
+    assert diagnostics['pipeline'] == 'pearl' and diagnostics['pearl_corrected_transcript'] == 'final'
+    surname = next(c for c in candidates if c['field'] == 'Surname')
+    assert surname['source_pass'] == 'pearl_two_pass' and surname['model_confidence'] == 'low'
+    assert surname['reasons'] == ['no model confidence (Transcription Pearl)']
+
+
+def test_plan_models_apply_pipeline_choice(monkeypatch):
+    monkeypatch.delenv('CENSUS_PIPELINE', raising=False)
+    assert intake.plan_models(['@a/x', '@b/y']) == ['@a/x', '@b/y']
+    assert intake.plan_models(['@a/x', '@b/y'], 'pearl') == ['pearl:@a/x', 'pearl:@b/y']
+    assert intake.plan_models(['@a/x', '@b/y'], 'both') == ['@a/x', '@b/y', 'pearl:@a/x', 'pearl:@b/y']
+    assert intake.plan_models(['pearl:@a/x'], 'default') == ['pearl:@a/x']
+    monkeypatch.setenv('CENSUS_PIPELINE', 'pearl')
+    assert intake.plan_models(['@a/x']) == ['pearl:@a/x']
+
+
+def _batch(SessionLocal, Batch, Page):
+    with SessionLocal() as session:
+        batch = Batch(name='Pipelines', county='Bastrop', state='Texas', census_year=1950, enumeration_district='t')
+        session.add(batch); session.flush()
+        page = Page(batch_id=batch.id, original_filename='p.jpg', stored_path='/tmp/p.jpg', sha256='t',
+                    page_number=1, kind='census', metadata_confirmed=True)
+        session.add(page); session.commit()
+        return batch.id, page.id
+
+
+def test_workbench_queues_and_compares_both_pipelines(monkeypatch):
+    monkeypatch.setenv('PORTKEY_API_KEY', 'test-secret')
+    monkeypatch.setenv('PORTKEY_MODEL', '@anthropic-test/vision')
+    monkeypatch.setenv('PORTKEY_COMPARISON_MODEL', '@openai-test/vision')
+    monkeypatch.delenv('CENSUS_PIPELINE', raising=False)
+    from workbench.web import app
+    from workbench.db import Batch, Page, ExtractionRun, FieldCandidate, SessionLocal
+    with TestClient(app) as client:
+        batch_id, page_id = _batch(SessionLocal, Batch, Page)
+        page = client.get(f'/batches/{batch_id}')
+        assert 'Transcription Pearl pipeline' in page.text and 'name="pipeline"' in page.text
+        assert client.post(f'/batches/{batch_id}/runs', data={'model_choice': 'primary', 'pipeline': 'nope'}).status_code == 400
+        response = client.post(f'/batches/{batch_id}/runs', data={'model_choice': 'primary', 'pipeline': 'both'},
+                               follow_redirects=False)
+        assert response.status_code == 303
+        with SessionLocal() as session:
+            runs = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id)
+                                   .order_by(ExtractionRun.id)).all()
+            assert [r.model for r in runs] == ['@anthropic-test/vision', 'pearl:@anthropic-test/vision']
+            assert [r.config['pipeline'] for r in runs] == ['default', 'pearl']
+            assert runs[1].prompt_version == 'pearl-1.0beta-defaults' and runs[1].config['use_crops'] is False
+            for run, text, source in zip(runs, ['Jones', 'Jonas'], ['portkey_full_page', 'pearl_two_pass']):
+                run.status = 'completed'
+                session.add(FieldCandidate(run_id=run.id, page_id=page_id, line_number=1, field_name='Surname',
+                                           raw_value=text, normalized_value=text, model_confidence='low',
+                                           source_pass=source, row_legibility='partial'))
+            session.commit()
+        compared = client.get(f'/batches/{batch_id}/models')
+        assert compared.status_code == 200
+        assert 'Transcription Pearl · vision draft' in compared.text and 'Default · vision draft' in compared.text
+        assert 'Jones' in compared.text and 'Jonas' in compared.text and 'No model confidence (Pearl)' in compared.text
+        batch_page = client.get(f'/batches/{batch_id}')
+        assert 'Transcription Pearl · vision' in batch_page.text
+
+
+def test_default_pipeline_setting_controls_unspecified_runs(monkeypatch):
+    monkeypatch.setenv('PORTKEY_API_KEY', 'test-secret')
+    monkeypatch.setenv('PORTKEY_MODEL', '@anthropic-test/vision')
+    monkeypatch.setenv('PORTKEY_COMPARISON_MODEL', '@openai-test/vision')
+    monkeypatch.setenv('CENSUS_PIPELINE', 'pearl')
+    from workbench.web import app
+    from workbench.db import Batch, Page, ExtractionRun, SessionLocal
+    with TestClient(app) as client:
+        batch_id, _ = _batch(SessionLocal, Batch, Page)
+        assert '<option value="pearl" selected>' in client.get(f'/batches/{batch_id}').text
+        client.post(f'/batches/{batch_id}/runs', data={'model_choice': 'both'}, follow_redirects=False)
+        with SessionLocal() as session:
+            runs = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id)).all()
+            models = [r.model for r in runs]
+            for run in runs:  # The suite shares one database; leave no queued work behind.
+                run.status = 'completed'
+            session.commit()
+        assert models == ['pearl:@anthropic-test/vision', 'pearl:@openai-test/vision']
+
+
+def test_pearl_candidates_never_auto_accept(monkeypatch):
+    from workbench.db import Batch, Page, ExtractionRun, CalibrationBand, FieldCandidate, SessionLocal, init_db
+    from workbench.services import persist_extraction
+    init_db()
+    with SessionLocal() as session:
+        batch = Batch(name='Pearl calibration', county='Bastrop', state='Texas', census_year=1950, enumeration_district='t')
+        session.add(batch); session.flush()
+        page = Page(batch=batch, original_filename='x.jpg', stored_path='/tmp/x.jpg', sha256='x', page_number=1,
+                    metadata_confirmed=True)
+        session.add(page); session.flush()
+        run = ExtractionRun(batch_id=batch.id, model='pearl:@catalog/model'); session.add(run); session.flush()
+        session.add(CalibrationBand(census_year=1950, field_name='Surname', confidence='high', total=1000, correct=1000))
+        session.flush()
+        payload = {'records': [{'Line Number': 1, 'Surname': 'Jones'}], 'field_candidates': [
+            {'line_number': 1, 'field': 'Surname', 'raw_value': 'Jones', 'normalized_value': 'Jones',
+             'model_confidence': 'high', 'row_legibility': 'clear', 'source_pass': 'pearl_two_pass'}]}
+        persist_extraction(session, run, page, payload)
+        candidate = session.scalar(select(FieldCandidate).where(FieldCandidate.run_id == run.id))
+        assert not candidate.auto_accepted and candidate.status == 'review_required'

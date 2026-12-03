@@ -14,6 +14,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, joinedload
 
 from models import FIELD_TO_GT_COLUMN_1950
+from pipelines import is_catalog_model
 from validate import validate_records
 
 from .config import (EXPORTS_DIR, MIN_CALIBRATION_SAMPLES, PRECISION_TARGET,
@@ -146,7 +147,7 @@ def persist_extraction(session: Session, run: ExtractionRun, page: Page, payload
         validation_warnings = warnings_by_line.get(line, [])
         warnings = reasons + validation_warnings
         can_auto_accept = (
-            not run.model.startswith('@')
+            not is_catalog_model(run.model)
             and item.get("model_confidence") == "high"
             and item.get("row_legibility") == "clear"
             and not item.get("conflict")
@@ -246,7 +247,7 @@ def reclassify_run_candidates(session: Session, run_id: int,
     for candidate in candidates:
         warnings = [*candidate.reasons, *candidate.validation_warnings]
         can_auto_accept = (
-            not session.get(ExtractionRun, run_id).model.startswith('@')
+            not is_catalog_model(session.get(ExtractionRun, run_id).model)
             and candidate.page_id not in excluded
             and candidate.model_confidence == "high"
             and candidate.row_legibility == "clear"
