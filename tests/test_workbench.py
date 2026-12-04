@@ -9,10 +9,32 @@ from starlette.datastructures import UploadFile
 def _workbench(tmp_path, monkeypatch):
     monkeypatch.setenv("WORKBENCH_DATA_DIR", str(tmp_path / "workbench"))
     from workbench.db import Base, Batch, Page, SessionLocal, engine
-    from workbench.services import (apply_decision, batch_ready, import_files,
+    from workbench.services import (batch_ready, import_files,
                                     parse_image_hint, update_page_manifest)
     Base.metadata.create_all(engine)
-    return Batch, Page, SessionLocal, parse_image_hint, import_files, update_page_manifest, batch_ready, apply_decision
+    return Batch, Page, SessionLocal, parse_image_hint, import_files, update_page_manifest, batch_ready, _decide
+
+
+def _decide(session, candidate, reviewer, action, value, rationale):
+    """Save one field through the workspace (the only decision writer) and return its decision."""
+    from workbench import workspace
+    from workbench.db import ReviewDecision, User
+    from sqlalchemy import select
+    session.commit()
+    user = session.scalar(select(User).where(User.email == reviewer))
+    if user is None:
+        user = User(email=reviewer, password_hash="x")
+        session.add(user)
+    session.commit()
+    resolution = {"confirmed": "value", "corrected": "value"}.get(action, action)
+    result = workspace.save_row(session, user=user, form=workspace.RowSubmission(
+        run_id=candidate.run_id, page_id=candidate.page_id, line_number=candidate.line_number,
+        tab_id="test", submission_id=workspace.new_submission_id(), rationale=rationale,
+        fields=[workspace.FieldSubmission(candidate.id, candidate.version, resolution,
+                                          value if action == "corrected" else None)]))
+    assert isinstance(result, workspace.Saved), result
+    return session.scalars(select(ReviewDecision).where(ReviewDecision.candidate_id == candidate.id)
+                           .order_by(ReviewDecision.id.desc())).first()
 
 
 def _upload(name: str) -> UploadFile:
@@ -47,41 +69,77 @@ def test_review_decision_is_append_only(tmp_path, monkeypatch):
         page = Page(batch=batch, original_filename="sheet_01.jpg", stored_path="/tmp/x.jpg", sha256="x", page_number=1, metadata_confirmed=True)
         session.add_all([batch, page])
         session.flush()
-        run = ExtractionRun(batch_id=batch.id, model="test")
+        # Completed: this test commits (saves go through the workspace), so a queued run would leak.
+        run = ExtractionRun(batch_id=batch.id, model="test", status="completed")
         session.add(run)
         session.flush()
         candidate = FieldCandidate(run_id=run.id, page=page, line_number=1, field_name="Surname", normalized_value="Wite", raw_value="Wite", model_confidence="low", source_pass="full_page", row_legibility="partial")
         session.add(candidate)
         session.flush()
-        first = decide(session, candidate, "DK", "corrected", "White", "clear handwriting")
-        second = decide(session, candidate, "DK", "confirmed", None, None)
+        first = decide(session, candidate, "dk@example.edu", "corrected", "White", "clear handwriting")
+        second = decide(session, candidate, "dk@example.edu", "confirmed", None, None)
         assert first.previous_value == "Wite"
-        assert second.previous_value == "Wite"
-        assert len(candidate.decisions) == 2
+        # previous_value is the value the reviewer saw (A3); confirming keeps the correction (A1).
+        assert second.previous_value == "White" and second.value == "White"
+        assert (first.based_on_version, second.based_on_version) == (0, 1)
+        session.refresh(candidate)
+        assert len(candidate.decisions) == 2 and candidate.version == 2
 
 
-def test_review_queue_uses_only_latest_run_with_candidates(tmp_path, monkeypatch):
+def test_review_queue_stays_on_the_pinned_run_until_an_explicit_switch(tmp_path, monkeypatch):
     Batch, Page, SessionLocal, *_ = _workbench(tmp_path, monkeypatch)
-    from workbench.db import ExtractionRun, FieldCandidate
+    from workbench import workspace
+    from workbench.db import AuditEvent, ExtractionRun, FieldCandidate, User
     from workbench.services import queue_query, review_queue_count, review_row_count
+    from sqlalchemy import select
+
+    def surname(run_id, value):
+        return FieldCandidate(run_id=run_id, page_id=page_id, line_number=1, field_name="Surname", normalized_value=value,
+                              model_confidence="low", source_pass="full_page", row_legibility="partial")
+
     with SessionLocal() as session:
         batch = Batch(name="B", county="Bastrop", state="Texas", census_year=1950, enumeration_district="11-1")
         page = Page(batch=batch, original_filename="sheet_01.jpg", stored_path="/tmp/x.jpg", sha256="x", page_number=1, metadata_confirmed=True)
-        session.add_all([batch, page])
+        user = User(email="pin-switch@example.edu", password_hash="x")
+        session.add_all([batch, page, user])
         session.flush()
-        old_run = ExtractionRun(batch_id=batch.id, model="old")
-        new_run = ExtractionRun(batch_id=batch.id, model="new")
-        session.add_all([old_run, new_run])
+        old_run = ExtractionRun(batch_id=batch.id, model="old", status="completed")
+        first = ExtractionRun(batch_id=batch.id, model="first", status="completed")
+        session.add_all([old_run, first])
         session.flush()
-        session.add_all([
-            FieldCandidate(run_id=old_run.id, page=page, line_number=1, field_name="Surname", normalized_value="Old", model_confidence="low", source_pass="full_page", row_legibility="partial"),
-            FieldCandidate(run_id=new_run.id, page=page, line_number=1, field_name="Surname", normalized_value="Current", model_confidence="low", source_pass="full_page", row_legibility="partial"),
-        ])
+        batch_id, page_id = batch.id, page.id
+        session.add_all([surname(old_run.id, "Old"), surname(first.id, "Current")])
+        session.commit()
+        # Unpinned: the newest review-source run feeds the queue.
+        assert [c.normalized_value for c in session.scalars(queue_query(batch_id))] == ["Current"]
+        assert review_queue_count(session, batch_id) == 1 and review_row_count(session, batch_id) == 1
+
+    with SessionLocal() as session:  # the first claim pins the run (D10)
+        claim = workspace.claim_next_row(session, batch_id=batch_id, user=user, tab_id="t1")
+        assert isinstance(claim, workspace.Claim) and claim.lease_key.run_id == first.id
+    with SessionLocal() as session:
+        newer = ExtractionRun(batch_id=batch_id, model="newer", status="completed")
+        session.add(newer)
         session.flush()
-        queued = session.scalars(queue_query(batch.id)).all()
-        assert [candidate.normalized_value for candidate in queued] == ["Current"]
-        assert review_queue_count(session, batch.id) == 1
-        assert review_row_count(session, batch.id) == 1
+        session.add(surname(newer.id, "Newer"))
+        session.commit()
+        newer_id = newer.id
+        # A newer run doesn't move the queue; it is only offered as a switch.
+        assert [c.normalized_value for c in session.scalars(queue_query(batch_id))] == ["Current"]
+        assert workspace.batch_snapshot(session, batch_id=batch_id, since=None)["newer_run_id"] == newer_id
+
+    with SessionLocal() as session:
+        assert workspace.switch_review_run(session, batch_id=batch_id, to_run_id=newer_id, user=user) == 0
+    with SessionLocal() as session:
+        assert session.get(Batch, batch_id).review_run_id == newer_id
+        assert [c.normalized_value for c in session.scalars(queue_query(batch_id))] == ["Newer"]
+        audit = session.scalars(select(AuditEvent).where(AuditEvent.action == "review_run_switched",
+                                                         AuditEvent.target == f"batch:{batch_id}")).one()
+        assert audit.before == {"review_run_id": first.id} and audit.after["review_run_id"] == newer_id
+    with SessionLocal() as session:  # only the run on offer can be switched to
+        import pytest
+        with pytest.raises(ValueError):
+            workspace.switch_review_run(session, batch_id=batch_id, to_run_id=first.id, user=user)
 
 
 def test_review_row_count_groups_multiple_fields_for_one_person(tmp_path, monkeypatch):

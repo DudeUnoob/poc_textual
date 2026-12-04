@@ -203,7 +203,9 @@ def test_both_pipelines_keep_default_run_as_review_source(monkeypatch):
         page = client.get(f'/batches/{batch_id}').text
         assert page.count('class="run-card current-run"') == 4  # every active run has live progress and Stop
         assert 'Feeds the review queue' in page and 'Comparison draft' in page
-        review = client.get(f'/review/rows/next?batch_id={batch_id}', follow_redirects=True).text
+        # GET only renders the shell; the page reserves its row by POST /review/claim (D11).
+        assert client.get(f'/review/rows/next?batch_id={batch_id}').status_code == 200
+        review = client.post('/review/claim', data={'batch_id': batch_id, 'tab_id': 'tab-1'}).text
         assert 'Jones' in review and 'Jonas' not in review
         with SessionLocal() as session:
             for run in runs:

@@ -89,6 +89,13 @@ def user_from_session(session: Session, token: str | None, now: float | None = N
     return user
 
 
+def session_still_valid(token: str | None) -> bool:
+    """Re-check a session cookie (long-lived streams call this; it opens its own DB session)."""
+    from .db import SessionLocal
+    with SessionLocal() as session:
+        return user_from_session(session, token) is not None
+
+
 def throttled(email: str, now: float | None = None) -> bool:
     now = now or time.time()
     attempts = _FAILURES[email]

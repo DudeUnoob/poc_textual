@@ -10,10 +10,41 @@
   </div>
   <div class="actions">
     <a class="secondary button" href="/batches/{{ batch.id }}/models">Compare model drafts</a>
-    {% if row_count %}<a class="button" href="/review/rows/next?batch_id={{ batch.id }}">Review {{ row_count }} rows</a>{% endif %}
-    <form method="post" action="/batches/{{ batch.id }}/exports"><button class="secondary">Export reviewed data</button></form>
+    <a class="button" href="/review/rows/next?batch_id={{ batch.id }}" data-review-link {% if not row_count %}hidden{% endif %}>Review <span data-live="rows_left">{{ row_count }}</span> rows</a>
+    <form method="post" action="/batches/{{ batch.id }}/exports">{{ csrf_field(request) }}<button class="secondary">Export reviewed data</button></form>
   </div>
 </div>
+<div data-workspace-stream="/batches/{{ batch.id }}/stream?since={{ since|urlencode }}&runs={{ stream_runs }}" data-me="{{ request.state.user.email }}" hidden></div>
+
+{% if switched is not none %}<p class="ws-banner ok-banner" role="status">Review switched to run #{{ snap.review_run_id }}. {{ switched }} reviewed field{{ '' if switched == 1 else 's' }} stayed on the previous run.</p>{% endif %}
+<section class="card switch-offer" data-switch-offer {% if not snap.newer_run_id %}hidden{% endif %}>
+  <div><strong>New extraction ready: switch review to run #<span data-live="newer_run_id">{{ snap.newer_run_id or '' }}</span>?</strong>
+    <p class="muted">Review stays on run #{{ snap.review_run_id }} until someone switches.</p></div>
+  {% if snap.newer_run_id %}
+  <details><summary class="button secondary">Switch review to run #{{ snap.newer_run_id }}</summary>
+    <form method="post" action="/batches/{{ batch.id }}/review-run" class="switch-confirm">{{ csrf_field(request) }}
+      <input type="hidden" name="run_id" value="{{ snap.newer_run_id }}">
+      <p class="warn">{{ left_behind }} reviewed field{{ '' if left_behind == 1 else 's' }} stay on run {{ snap.review_run_id }} and won't carry over.</p>
+      <button>Yes, switch review to run #{{ snap.newer_run_id }}</button></form></details>
+  {% else %}<a class="button secondary" href="/batches/{{ batch.id }}">Reload to switch</a>{% endif %}
+</section>
+
+<section class="card review-summary">
+  <div class="split-heading">
+    <div><span class="eyebrow">Review</span><h2>Who's here and what's left</h2></div>
+    <span class="live-status" data-live-status hidden>Live</span>
+  </div>
+  <div class="bar"><i data-live="bar" style="width:{{ (100 * snap.rows_done / snap.rows_total)|round|int if snap.rows_total else 0 }}%"></i></div>
+  <div class="stats"><span><b data-live="rows_done">{{ snap.rows_done }}</b>/<span data-live="rows_total">{{ snap.rows_total }}</span> rows done</span><span><b data-live="rows_left">{{ snap.rows_left }}</b> left</span><span><b data-live="deferred">{{ snap.deferred }}</b> deferred</span></div>
+  <p class="presence-line"><strong>Reviewing now:</strong> <span data-live="reserved">{% for r in snap.reserved %}{{ r.by }} (page {{ r.page }}, line {{ r.line }}){% if not loop.last %}, {% endif %}{% else %}nobody{% endfor %}</span></p>
+  <form method="get" action="/batches/{{ batch.id }}/open-row" class="open-row">
+    <span>Open a row:</span>
+    <label class="inline-label">page <input name="page" type="number" min="1" required aria-label="Physical page"></label>
+    <label class="inline-label">line <input name="line" type="number" min="1" max="30" required aria-label="Line"></label>
+    <button class="secondary">Open</button>
+    <small class="muted">Finished rows can be reopened; saving adds a new decision under your name.</small>
+  </form>
+</section>
 
 <nav class="workflow-strip" aria-label="Batch workflow">
   <div class="workflow-step {% if ready %}is-complete{% endif %}"><span>1</span><div><strong>Page manifest</strong><small>{{ 'Confirmed' if ready else 'Needs attention' }}</small></div></div>
@@ -25,8 +56,10 @@
   <summary><span><strong>Page manifest</strong><small>{{ batch.pages|rejectattr('import_error')|list|length }} files retained · originals are immutable</small></span><span class="manifest-state {{ 'ok' if ready else 'warn' }}">{{ 'Confirmed' if ready else reason }}</span></summary>
   <div class="manifest-body">
     <p class="muted">Verify physical page order and classify covers. Covers do not require a page number.</p>
+    {% if locked %}<p class="warn">Locked: review has started on this batch, so page numbers and types can't change.{% if not is_admin %} Ask an admin to unlock it.{% endif %}</p>{% if is_admin %}<form method="post" action="/batches/{{ batch.id }}/manifest/unlock" class="inline">{{ csrf_field(request) }}<button class="ghost">Unlock page manifest</button><small class="muted">Admin only · recorded in the audit log</small></form>{% endif %}
+    {% elif batch.manifest_unlocked and batch.review_run_id %}<p class="warn">Unlocked by an admin: changes are recorded in the audit log.</p>{% if is_admin %}<form method="post" action="/batches/{{ batch.id }}/manifest/lock" class="inline">{{ csrf_field(request) }}<button class="ghost">Lock page manifest again</button></form>{% endif %}{% endif %}
     <table><thead><tr><th>File</th><th>SHA-256</th><th>Physical page and type</th><th>State</th></tr></thead><tbody>
-    {% for page in batch.pages|sort(attribute='original_filename') %}<tr><td>{{ page.original_filename }}</td><td class="hash">{{ page.sha256[:12] if page.sha256 else '—' }}</td><td><form method="post" action="/pages/{{ page.id }}/manifest" class="inline"><input name="page_number" type="number" min="1" value="{{ page.page_number or '' }}" aria-label="Physical page for {{ page.original_filename }}"><select name="kind" aria-label="Page type for {{ page.original_filename }}"><option value="census" {% if page.kind == 'census' %}selected{% endif %}>Census page</option><option value="cover" {% if page.kind == 'cover' %}selected{% endif %}>Cover</option></select><button>{{ 'Save' if page.metadata_confirmed else 'Confirm' }}</button></form></td><td>{% if page.import_error %}<span class="error">{{ page.import_error }}</span><form method="post" action="/pages/{{ page.id }}/remove-error" class="inline"><button class="ghost">Remove rejected file</button></form>{% elif page.metadata_confirmed %}<span class="ok">Confirmed</span>{% else %}<span class="warn">Needs confirmation</span>{% endif %}</td></tr>{% endfor %}
+    {% for page in batch.pages|sort(attribute='original_filename') %}<tr><td>{{ page.original_filename }}</td><td class="hash">{{ page.sha256[:12] if page.sha256 else '—' }}</td><td><form method="post" action="/pages/{{ page.id }}/manifest" class="inline">{{ csrf_field(request) }}<fieldset class="bare inline" {% if locked %}disabled{% endif %}><input name="page_number" type="number" min="1" value="{{ page.page_number or '' }}" aria-label="Physical page for {{ page.original_filename }}"><select name="kind" aria-label="Page type for {{ page.original_filename }}"><option value="census" {% if page.kind == 'census' %}selected{% endif %}>Census page</option><option value="cover" {% if page.kind == 'cover' %}selected{% endif %}>Cover</option></select><button>{{ 'Save' if page.metadata_confirmed else 'Confirm' }}</button></fieldset></form></td><td>{% if page.import_error %}<span class="error">{{ page.import_error }}</span><form method="post" action="/pages/{{ page.id }}/remove-error" class="inline">{{ csrf_field(request) }}<button class="ghost">Remove rejected file</button></form>{% elif page.metadata_confirmed %}<span class="ok">Confirmed</span>{% else %}<span class="warn">Needs confirmation</span>{% endif %}</td></tr>{% endfor %}
     </tbody></table>
   </div>
 </details>
@@ -34,21 +67,21 @@
 <section class="card extraction-panel">
   <div class="split-heading">
     <div><span class="eyebrow">Current operation</span><h2>Extraction</h2><p class="muted">Progress is saved after every page. Automatic retries and worker restarts never discard completed pages.</p></div>
-    {% if ready and not runs %}<form method="post" action="/batches/{{ batch.id }}/runs">{% include "model_choice.html" %}<button>Start extraction</button></form>{% endif %}
+    {% if ready and not runs %}<form method="post" action="/batches/{{ batch.id }}/runs">{{ csrf_field(request) }}{% include "model_choice.html" %}<button>Start extraction</button></form>{% endif %}
   </div>
   {% if not ready %}<p class="action-required">Finish the page manifest before extraction can start.</p>{% endif %}
   {% for run in current_runs %}{% set state = run_snapshots[run.id] %}
   <article class="run-card current-run" data-run-id="{{ run.id }}" data-status="{{ run.status }}">
-    <div class="run-title"><div><strong>Run #{{ run.id }}</strong><span class="muted" title="{{ run.model }}">{{ run.model|run_label }}</span><small class="muted">{% if run.id == review_run_id %}Feeds the review queue{% elif run.config.get('comparison_only') %}Comparison draft · see Compare model drafts{% endif %}</small></div><span class="run-status" data-status>{{ run.status }}</span></div>
+    <div class="run-title"><div><strong>Run #{{ run.id }}</strong><span class="muted" title="{{ run.model }}">{{ run.model|run_label }}</span><small class="muted">{% if run.id == review_run_id %}Feeds the review queue{% if batch.review_run_id %} (pinned){% endif %}{% elif run.config.get('comparison_only') %}Comparison draft · see Compare model drafts{% endif %}</small></div><span class="run-status" data-status>{{ run.status }}</span></div>
     <p class="run-message" data-message>{{ state.message }}</p>
     <div class="progress-track" role="progressbar" aria-label="Extraction progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ state.percent }}"><span data-progress-bar style="width:{{ state.percent }}%"></span></div>
     <div class="progress-caption"><span><strong data-completed>{{ state.completed_pages }}</strong>/<span data-total>{{ state.total_pages }}</span> pages safely saved</span><strong data-percent>{{ state.percent }}%</strong></div>
     <div class="run-metrics"><div><span>Current page</span><strong data-current-page>{{ state.current_page or '—' }}</strong></div><div><span>Current pass</span><strong data-current-pass>{{ state.current_pass or '—' }}</strong></div><div><span>API attempt</span><strong data-api-attempt>{{ state.api_attempt or '—' }}</strong></div><div><span data-time-label>{{ 'Run duration' if state.terminal else 'Time in current step' }}</span><strong data-step-elapsed>{{ state.elapsed_seconds or state.step_elapsed_seconds or 0 }}s</strong></div><div><span>Automatic retries</span><strong data-retries>{{ state.retry_count }}</strong></div><div><span>Review rows ready</span><strong data-review-items>{{ state.review_rows }}</strong></div></div>
     <p class="run-meta">Run attempt <span data-attempt>{{ state.job_attempt or 1 }}</span> · Last update <span data-last-update>{{ state.last_update or '—' }}</span></p>
     <p class="action-required" data-action-required {% if not state.action_required %}hidden{% endif %}>{{ state.action_required or '' }}</p>
-    <form method="post" action="/runs/{{ run.id }}/resume" data-resume {% if not state.can_resume %}hidden{% endif %}><button>Resume after resolving the issue</button><small>Already completed pages will be skipped.</small></form>
-    {% if run.status in ['queued', 'running', 'failed'] and run.config.get('provider') != 'portkey' and not is_catalog_model(run.model) and (run.model != 'gemini-3.5-flash' or run.config.get('strategy') != 'row_blocks') %}<form method="post" action="/runs/{{ run.id }}/switch-to-fast" class="switch-fast"><button>Switch to fast extraction</button><small>Preserves this run for audit and starts a Flash row-band run in legacy Gemini mode.</small></form>{% endif %}
-    {% if run.status in ['queued', 'running'] %}<form method="post" action="/runs/{{ run.id }}/cancel" class="stop-run"><button class="ghost">Stop safely</button><small>Completed pages remain available in this run.</small></form>{% endif %}
+    <form method="post" action="/runs/{{ run.id }}/resume" data-resume {% if not state.can_resume %}hidden{% endif %}>{{ csrf_field(request) }}<button>Resume after resolving the issue</button><small>Already completed pages will be skipped.</small></form>
+    {% if run.status in ['queued', 'running', 'failed'] and run.config.get('provider') != 'portkey' and not is_catalog_model(run.model) and (run.model != 'gemini-3.5-flash' or run.config.get('strategy') != 'row_blocks') %}<form method="post" action="/runs/{{ run.id }}/switch-to-fast" class="switch-fast">{{ csrf_field(request) }}<button>Switch to fast extraction</button><small>Preserves this run for audit and starts a Flash row-band run in legacy Gemini mode.</small></form>{% endif %}
+    {% if run.status in ['queued', 'running'] %}<form method="post" action="/runs/{{ run.id }}/cancel" class="stop-run">{{ csrf_field(request) }}<button class="ghost">Stop safely</button><small>Completed pages remain available in this run.</small></form>{% endif %}
     <details class="event-log"><summary>Recent activity and technical details</summary><ol data-events>{% for event in state.events[-6:]|reverse %}<li>{{ event.at }} · {{ event.message or event.type }}</li>{% endfor %}</ol><div class="run-error" data-error {% if not state.error %}hidden{% endif %}><strong>Provider error</strong><pre>{{ state.error or '' }}</pre></div></details>
   </article>
   {% endfor %}
@@ -56,6 +89,6 @@
 
 {% if earlier_runs %}<details class="card history-panel"><summary>Previous extraction runs ({{ earlier_runs|length }})</summary><div class="history-list">{% for run in earlier_runs %}{% set state = run_snapshots[run.id] %}<article><div><strong>Run #{{ run.id }}</strong><span title="{{ run.model }}">{{ run.model|run_label }}{% if run.id == review_run_id %} · feeds the review queue{% elif run.config.get('comparison_only') %} · comparison draft{% endif %}</span></div><div><span class="run-status status-{{ run.status }}">{{ run.status }}</span><span>{{ state.completed_pages }}/{{ state.total_pages }} pages</span></div><details><summary>View activity</summary><p>{{ state.message }}</p>{% if state.error %}<pre>{{ state.error }}</pre>{% endif %}</details></article>{% endfor %}</div></details>{% endif %}
 
-{% if runs and runs[0].status in ['completed', 'failed', 'cancelled'] %}<details class="rerun-panel"><summary>Need another model or pipeline reading?</summary><p class="muted">A new run preserves previous drafts and decisions. The review queue and exports use the newest run with saved candidates; when one request starts several runs, the first (default pipeline, primary model) feeds the review queue and the others are comparison drafts.</p><form method="post" action="/batches/{{ batch.id }}/runs">{% include "model_choice.html" %}<button class="ghost">Start a new run</button></form></details>{% endif %}
-<script src="/static/progress.js" defer></script>
+{% if runs and runs[0].status in ['completed', 'failed', 'cancelled'] %}<details class="rerun-panel"><summary>Need another model or pipeline reading?</summary><p class="muted">A new run preserves previous drafts and decisions. Once review has started, the batch keeps reviewing its run; a newer run is offered as an explicit switch. When one request starts several runs, the first (default pipeline, primary model) is the review source and the others are comparison drafts.</p><form method="post" action="/batches/{{ batch.id }}/runs">{{ csrf_field(request) }}{% include "model_choice.html" %}<button class="ghost">Start a new run</button></form></details>{% endif %}
 {% endblock %}
+{% block scripts %}<script src="/static/progress.js" defer></script><script src="/static/workspace.js" defer></script>{% endblock %}

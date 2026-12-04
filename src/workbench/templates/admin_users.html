@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Accounts · Census Review Workbench{% endblock %}
+{% block content %}
+<a class="back" href="/">← All batches</a>
+<div class="split-heading">
+  <div><span class="eyebrow">Admin</span><h1>Accounts</h1>
+    <p class="muted">Every change here is recorded with who made it. The last active admin can't be disabled or demoted.</p></div>
+</div>
+{% if error %}<p class="ws-banner warn-banner" role="alert">{{ error }}</p>{% endif %}
+{% if notice %}<p class="ws-banner ok-banner" role="status">{{ notice }}</p>{% endif %}
+{% if temporary %}<div class="card temp-password" role="status"><strong>Temporary password for {{ temporary[0] }}:</strong>
+  <code>{{ temporary[1] }}</code><p class="muted">Shown once. They must change it the first time they sign in.</p></div>{% endif %}
+
+<section class="card">
+  <h2>Add an account</h2>
+  <form method="post" action="/admin/users" class="inline admin-add">{{ csrf_field(request) }}
+    <label>Email<input type="email" name="email" required placeholder="someone@utexas.edu"></label>
+    <label>Role<select name="role">{% for role in roles %}<option value="{{ role }}">{{ role|capitalize }}</option>{% endfor %}</select></label>
+    <button>Add account</button>
+  </form>
+</section>
+
+<section class="card">
+  <table class="accounts"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
+  {% for u in users %}<tr>
+    <td>{{ u.email }}{% if u.email == request.state.user.email %} <span class="muted">(you)</span>{% endif %}</td>
+    <td><span class="ws-pill {{ 'green' if u.role == 'admin' else 'grey' }}">{{ u.role }}</span></td>
+    <td>{{ 'Active' if u.active else 'Disabled' }}{% if u.must_change_password %} · <span class="muted">temporary password</span>{% endif %}</td>
+    <td class="row-actions">
+      <form method="post" action="/admin/users/{{ u.id }}/reset">{{ csrf_field(request) }}<button class="ghost">{{ 'Reset password' if u.active else 'Re-enable with new password' }}</button></form>
+      {% if u.active %}<form method="post" action="/admin/users/{{ u.id }}/disable">{{ csrf_field(request) }}<button class="ghost">Disable</button></form>{% endif %}
+      {% if u.role == 'admin' %}<form method="post" action="/admin/users/{{ u.id }}/demote">{{ csrf_field(request) }}<button class="ghost">Make reviewer</button></form>
+      {% else %}<form method="post" action="/admin/users/{{ u.id }}/promote">{{ csrf_field(request) }}<button class="ghost">Make admin</button></form>{% endif %}
+    </td></tr>{% endfor %}
+  </tbody></table>
+</section>
+
+<details class="card"><summary>Recent account changes</summary>
+  <table><thead><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Account</th></tr></thead><tbody>
+  {% for e in events %}<tr><td>{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ emails.get(e.actor_id, 'command line') }}</td><td>{{ e.action|replace('_', ' ') }}</td><td>{{ e.target[5:] }}</td></tr>
+  {% else %}<tr><td colspan="4" class="muted">No changes recorded yet.</td></tr>{% endfor %}
+  </tbody></table>
+</details>
+{% endblock %}

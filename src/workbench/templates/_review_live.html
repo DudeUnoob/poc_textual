@@ -1,0 +1,9 @@
+<div class="review-topline">
+  <a class="back" href="/batches/{{ batch.id }}">← {{ batch.name }}</a>
+  <span class="live-status" data-live-status hidden>Live</span>
+</div>
+<div data-workspace-stream="/batches/{{ batch.id }}/stream?since={{ since|urlencode }}" data-me="{{ me }}"{% if page %} data-page-id="{{ page.id }}"{% endif %} hidden></div>
+<div class="ws-banners" aria-live="polite">
+  <p class="ws-banner warn-banner" data-lease-banner hidden></p>
+  <p class="ws-banner info-banner" data-nearby-banner hidden></p>
+</div>

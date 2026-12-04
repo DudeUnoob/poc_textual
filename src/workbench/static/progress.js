@@ -1,3 +1,4 @@
+const runCardRenderers = {};
 document.querySelectorAll("[data-run-id]").forEach((card) => {
   const runId = card.dataset.runId;
   let stream;
@@ -75,6 +76,13 @@ document.querySelectorAll("[data-run-id]").forEach((card) => {
   }
 
   fetch(`/runs/${runId}/status`).then((response) => response.json()).then(render);
-  stream = new EventSource(`/runs/${runId}/events`);
-  stream.onmessage = (event) => render(JSON.parse(event.data));
+  // The batch page's workspace stream carries run progress too (one stream per page);
+  // other pages fall back to the per-run stream.
+  if (document.querySelector("[data-workspace-stream]")) {
+    runCardRenderers[runId] = render;
+  } else {
+    stream = new EventSource(`/runs/${runId}/events`);
+    stream.onmessage = (event) => render(JSON.parse(event.data));
+  }
 });
+window.renderRunCards = (cards) => Object.entries(cards || {}).forEach(([runId, data]) => runCardRenderers[runId]?.(data));

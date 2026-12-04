@@ -6,12 +6,13 @@ import json
 import re
 import shutil
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
-from sqlalchemy import case, func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import and_, case, delete, exists, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, aliased, joinedload
 
 from models import FIELD_TO_GT_COLUMN_1950
 from pipelines import is_catalog_model
@@ -19,8 +20,8 @@ from validate import validate_records
 
 from .config import (EXPORTS_DIR, MIN_CALIBRATION_SAMPLES, PRECISION_TARGET,
                      RUNS_DIR, SAMPLE_RATE, STORAGE_DIR)
-from .db import (Batch, CalibrationBand, Export, ExtractionRun, FieldCandidate,
-                 Page, ReviewDecision)
+from .db import (AuditEvent, Batch, CalibrationBand, Export, ExtractionRun, FieldCandidate,
+                 Page, ReviewLease, User, write_tx)
 from .schema import get_schema
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
@@ -78,14 +79,76 @@ def import_files(session: Session, batch: Batch, uploads: list) -> list[Page]:
     return stored_pages
 
 
-def update_page_manifest(page: Page, page_number: int | None, kind: str) -> None:
+class ManifestLocked(ValueError):
+    """Page number/type can't change once review has started (D12.1)."""
+
+
+def manifest_locked(batch: Batch) -> bool:
+    return batch.review_run_id is not None and not batch.manifest_unlocked
+
+
+def update_page_manifest(page: Page, page_number: int | None, kind: str, *,
+                         session: Session | None = None, actor: User | None = None) -> None:
+    """Confirm a page's physical number and type.
+
+    Once the batch is pinned to a review run, a change would relabel or drop reviewed
+    rows in the export, so it is refused unless an admin unlocked the manifest; changes
+    made while unlocked are audited when a session is given. Re-confirming the same
+    values is always allowed.
+    """
     if kind not in {"census", "cover"}:
         raise ValueError("Page type must be census or cover.")
     if kind == "census" and (page_number is None or page_number < 1):
         raise ValueError("Census pages require a positive physical page number.")
+    batch = page.batch
+    changed = (page.page_number, page.kind) != (page_number, kind)
+    if changed and batch is not None and batch.review_run_id is not None:
+        if not batch.manifest_unlocked:
+            raise ManifestLocked("Locked: review has started on this batch. An admin can unlock the page manifest.")
+        if session is not None:
+            record_audit(session, actor=actor, action="manifest_changed", target=f"page:{page.id}",
+                         before={"page_number": page.page_number, "kind": page.kind},
+                         after={"page_number": page_number, "kind": kind})
     page.page_number = page_number
     page.kind = kind
     page.metadata_confirmed = not bool(page.import_error)
+
+
+def record_audit(session: Session, *, actor: User | None, action: str, target: str,
+                 before: dict | None = None, after: dict | None = None,
+                 at: datetime | None = None) -> AuditEvent:
+    """Append one audit row (the table refuses UPDATE and DELETE)."""
+    event = AuditEvent(actor_id=actor.id if actor is not None else None, action=action, target=target,
+                       before=before, after=after,
+                       created_at=at or datetime.now(timezone.utc).replace(tzinfo=None))
+    session.add(event)
+    session.flush()
+    return event
+
+
+def _require_admin(actor: User | None) -> None:
+    if actor is None or getattr(actor, "role", None) != "admin":
+        raise PermissionError("Only an admin can change the page manifest lock.")
+
+
+def unlock_manifest(session: Session, batch: Batch, actor: User) -> None:
+    """Admin-only: allow page number/type changes on a batch under review (audited)."""
+    _require_admin(actor)
+    if batch.manifest_unlocked:
+        return
+    batch.manifest_unlocked = True
+    record_audit(session, actor=actor, action="manifest_unlocked", target=f"batch:{batch.id}",
+                 before={"manifest_unlocked": False}, after={"manifest_unlocked": True})
+
+
+def lock_manifest(session: Session, batch: Batch, actor: User) -> None:
+    """Admin-only: lock the page manifest again after an unlock (audited)."""
+    _require_admin(actor)
+    if not batch.manifest_unlocked:
+        return
+    batch.manifest_unlocked = False
+    record_audit(session, actor=actor, action="manifest_locked", target=f"batch:{batch.id}",
+                 before={"manifest_unlocked": True}, after={"manifest_unlocked": False})
 
 
 def batch_ready(batch: Batch) -> tuple[bool, str | None]:
@@ -174,31 +237,67 @@ def _text_or_none(value) -> str | None:
     return None if value is None else str(value)
 
 
-def latest_candidate_run_id_query(batch_id: int):
-    """Return the run whose drafts feed the review queue and exports.
+def latest_candidate_run_id_query(batch_id):
+    """Return the review-source run: the run whose drafts feed an unpinned batch's review.
 
     The newest run with saved candidates, skipping runs queued only as
     comparison drafts (the extra runs of a "both models/pipelines" request).
     If only comparison drafts have candidates, the newest of those is used.
+
+    ``batch_id`` is an id, or ``Batch.id`` to correlate with an enclosing query over
+    batches (the subqueries use their own aliases, so they never correlate by accident).
     """
+    candidate, page, run = aliased(FieldCandidate), aliased(Page), aliased(ExtractionRun)
+
     def newest(*conditions):
-        return (select(func.max(FieldCandidate.run_id))
-            .join(Page, Page.id == FieldCandidate.page_id)
-            .join(ExtractionRun, ExtractionRun.id == FieldCandidate.run_id)
-            .where(Page.batch_id == batch_id, *conditions)
+        return (select(func.max(candidate.run_id))
+            .join(page, page.id == candidate.page_id)
+            .join(run, run.id == candidate.run_id)
+            .where(page.batch_id == batch_id, *conditions)
+            .correlate(Batch)
             .scalar_subquery())
-    review_source = func.coalesce(ExtractionRun.config["comparison_only"].as_boolean(), False) == False  # noqa: E712
+    review_source = func.coalesce(run.config["comparison_only"].as_boolean(), False) == False  # noqa: E712
     return func.coalesce(newest(review_source), newest())
 
 
+def review_run_id_query(batch_id: int):
+    """The run a batch reviews: its pinned run, else the review-source rule (unpinned batches)."""
+    pinned = select(Batch.review_run_id).where(Batch.id == batch_id).scalar_subquery()
+    return func.coalesce(pinned, latest_candidate_run_id_query(batch_id))
+
+
+def review_run_id_for(session: Session, batch_id: int) -> int | None:
+    return session.scalar(select(review_run_id_query(batch_id)))
+
+
+def live_lease_exists(*, free_for: tuple[int, str] | None, now: datetime):
+    """EXISTS: an unexpired lease on the candidate's row held by anyone but ``free_for`` (user_id, tab_id)."""
+    held = and_(
+        ReviewLease.run_id == FieldCandidate.run_id,
+        ReviewLease.page_id == FieldCandidate.page_id,
+        ReviewLease.line_number == FieldCandidate.line_number,
+        ReviewLease.expires_at > now,
+    )
+    if free_for is not None:
+        user_id, tab_id = free_for
+        held = and_(held, ~and_(ReviewLease.user_id == user_id, ReviewLease.tab_id == tab_id))
+    return exists().where(held)
+
+
 def queue_query(batch_id: int, exclude_candidate_id: int | None = None,
-                exclude_row: tuple[int, int] | None = None):
-    latest_run_id = latest_candidate_run_id_query(batch_id)
+                exclude_row: tuple[int, int] | None = None, *,
+                skip_leased: bool = False, free_for: tuple[int, str] | None = None,
+                now: datetime | None = None):
+    """Fields still waiting for review in the batch's review run, in review order.
+
+    With ``skip_leased`` rows reserved by another tab are left out (claims); counts call
+    it without, so a reserved row still counts as left (O5).
+    """
     query = (select(FieldCandidate)
         .join(Page)
         .where(
             Page.batch_id == batch_id,
-            FieldCandidate.run_id == latest_run_id,
+            FieldCandidate.run_id == review_run_id_query(batch_id),
             FieldCandidate.status.in_(QUEUE_STATUSES),
         )
         .order_by(
@@ -216,6 +315,10 @@ def queue_query(batch_id: int, exclude_candidate_id: int | None = None,
             (FieldCandidate.page_id != page_id)
             | (FieldCandidate.line_number != line_number)
         )
+    if skip_leased:
+        if now is None:
+            raise ValueError("skip_leased needs the current time")
+        query = query.where(~live_lease_exists(free_for=free_for, now=now))
     return query
 
 
@@ -283,35 +386,6 @@ def reclassify_run_candidates(session: Session, run_id: int,
     return dict(counts)
 
 
-def apply_decision(session: Session, candidate: FieldCandidate, reviewer: str, action: str,
-                   value: str | None, rationale: str | None) -> ReviewDecision:
-    if not reviewer.strip():
-        raise ValueError("Reviewer name or initials are required.")
-    if action not in {"confirmed", "corrected", "unreadable", "deferred"}:
-        raise ValueError("Invalid review action.")
-    if action == "corrected" and value is None:
-        raise ValueError("A corrected value is required.")
-    final_value = None if action == "unreadable" else (value.strip() if action == "corrected" else candidate.normalized_value)
-    decision = ReviewDecision(
-        candidate_id=candidate.id, reviewer=reviewer.strip(), action=action,
-        previous_value=candidate.normalized_value, value=final_value,
-        rationale=(rationale or "").strip() or None,
-    )
-    candidate.status = action
-    session.add(decision)
-    session.flush()
-    return decision
-
-
-def canonical_value(candidate: FieldCandidate) -> str | None:
-    decisions = sorted(candidate.decisions, key=lambda d: d.created_at)
-    if decisions and decisions[-1].action in FINAL_STATUSES:
-        return decisions[-1].value
-    if candidate.status == "auto_accepted":
-        return candidate.normalized_value
-    return None
-
-
 # Spreadsheet apps evaluate cells that start with these characters as formulas.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -343,12 +417,76 @@ def _write_literal_xlsx(path: Path, rows: list[dict]) -> None:
     workbook.save(path)
 
 
+def _export_root(batch: Batch) -> Path:
+    return EXPORTS_DIR / f"batch_{batch.id}"
+
+
+def _reserve_export(session: Session, batch: Batch) -> Export:
+    """Insert the next (batch_id, version) row and commit it before any file is written.
+
+    The unique index makes the number exclusive; under SQLite the write lock already
+    serializes this, and the retry covers databases that only fail at insert.
+    """
+    for _ in range(5):
+        try:
+            with write_tx(session):
+                version = (session.scalar(select(func.max(Export.version)).where(Export.batch_id == batch.id)) or 0) + 1
+                export = Export(batch_id=batch.id, version=version,
+                                directory=str(_export_root(batch) / f"v{version:03d}"),
+                                summary={"status": "writing"})
+                session.add(export)
+                session.flush()
+            return export
+        except IntegrityError:
+            continue
+    raise RuntimeError("Could not reserve an export version; try again.")
+
+
+def _discard_export(session: Session, export_id: int) -> None:
+    if session.in_transaction():
+        session.rollback()
+    with write_tx(session):
+        session.execute(delete(Export).where(Export.id == export_id))
+
+
 def create_export(session: Session, batch: Batch) -> Export:
+    """Write a new export version for the batch's review run (D12.2).
+
+    The version row is reserved and committed first, files go to ``vNNN.tmp/`` and are
+    renamed to ``vNNN/`` only when complete. On failure the temp folder and the reserved
+    row are removed, so a crashed export never blocks the next one. Commits ``session``:
+    work pending in it is committed before the reservation.
+    """
+    from .workspace import _canonical_value  # workspace owns decision ordering (C5)
+
+    if session.in_transaction():
+        session.commit()
+    reserved = _reserve_export(session, batch)
+    export_id, version, final = reserved.id, reserved.version, Path(reserved.directory)
+    staging = final.with_name(final.name + ".tmp")
+    try:
+        if staging.exists():
+            shutil.rmtree(staging)
+        staging.mkdir(parents=True)
+        summary = _write_export_files(session, batch, version, staging, _canonical_value)
+        if final.exists():  # left by an older build that crashed before recording its row
+            final.rename(final.with_name(f"{final.name}.orphan-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"))
+        staging.rename(final)
+        if session.in_transaction():
+            session.rollback()
+        with write_tx(session):
+            stored = session.get(Export, export_id)
+            stored.summary = summary
+        return stored
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        _discard_export(session, export_id)
+        raise
+
+
+def _write_export_files(session: Session, batch: Batch, version: int, target: Path, canonical) -> dict:
     schema = get_schema(batch.census_year)
-    version = (session.scalar(select(Export.version).where(Export.batch_id == batch.id).order_by(Export.version.desc())) or 0) + 1
-    target = EXPORTS_DIR / f"batch_{batch.id}" / f"v{version:03d}"
-    target.mkdir(parents=True, exist_ok=False)
-    latest_run_id = session.scalar(select(latest_candidate_run_id_query(batch.id)))
+    review_run_id = review_run_id_for(session, batch.id)
     pages = session.scalars(select(Page).where(Page.batch_id == batch.id).options(joinedload(Page.candidates).joinedload(FieldCandidate.decisions)).order_by(Page.page_number)).unique().all()
     rows: list[dict] = []
     audit: list[dict] = []
@@ -357,12 +495,13 @@ def create_export(session: Session, batch: Batch) -> Export:
         if page.kind != "census":
             continue
         by_line: dict[int, dict] = defaultdict(dict)
-        current_candidates = (candidate for candidate in page.candidates if candidate.run_id == latest_run_id)
+        current_candidates = (candidate for candidate in page.candidates if candidate.run_id == review_run_id)
         for candidate in sorted(current_candidates, key=lambda c: (c.line_number, c.field_name)):
-            value = canonical_value(candidate)
+            value = canonical(candidate)
             if candidate.status not in FINAL_STATUSES and candidate.status != "auto_accepted":
                 unresolved += 1
             by_line[candidate.line_number][candidate.field_name] = value
+            decisions = sorted(candidate.decisions, key=lambda d: (d.based_on_version, d.id))
             audit.append({
                 "run_id": candidate.run_id, "page_id": page.id, "page_number": page.page_number, "source_image": page.original_filename,
                 "line_number": candidate.line_number, "field": candidate.field_name,
@@ -370,7 +509,7 @@ def create_export(session: Session, batch: Batch) -> Export:
                 "canonical_value": value, "status": candidate.status, "confidence": candidate.model_confidence,
                 "warnings": candidate.validation_warnings, "decisions": [
                     {"reviewer": d.reviewer, "action": d.action, "value": d.value, "rationale": d.rationale,
-                     "at": d.created_at.isoformat()} for d in candidate.decisions
+                     "based_on_version": d.based_on_version, "at": d.created_at.isoformat()} for d in decisions
                 ],
             })
         for line, values in sorted(by_line.items()):
@@ -381,9 +520,6 @@ def create_export(session: Session, batch: Batch) -> Export:
         target / "reviewed_records.csv", index=False)
     _write_literal_xlsx(target / "reviewed_records.xlsx", rows)
     (target / "reviewed_records.json").write_text(json.dumps(rows, indent=2, default=str))
-    summary = {"batch_id": batch.id, "extraction_run_id": latest_run_id, "version": version, "created_at": datetime.utcnow().isoformat(), "rows": len(rows), "unresolved_fields": unresolved, "schema_year": batch.census_year}
+    summary = {"batch_id": batch.id, "extraction_run_id": review_run_id, "version": version, "created_at": datetime.utcnow().isoformat(), "rows": len(rows), "unresolved_fields": unresolved, "schema_year": batch.census_year}
     (target / "audit.json").write_text(json.dumps({"summary": summary, "fields": audit}, indent=2, default=str))
-    export = Export(batch_id=batch.id, version=version, directory=str(target), summary=summary)
-    session.add(export)
-    session.flush()
-    return export
+    return summary

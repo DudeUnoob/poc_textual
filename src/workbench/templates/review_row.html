@@ -1,17 +1,63 @@
 {% extends "base.html" %}
-{% block title %}Review line {{ line_number }} · Workbench{% endblock %}
+{% block title %}{% if mode == 'form' %}Review line {{ line_number }}{% else %}Review{% endif %} · {{ batch.name }}{% endblock %}
 {% block content %}
-<a class="back" href="/batches/{{ batch.id }}">← {{ batch.name }}</a>
+{% include "_review_live.html" %}
+{% if mode == 'shell' %}
+<form class="card centered claim-card" method="post" action="/review/claim" data-claim-form data-auto-claim>
+  {{ csrf_field(request) }}
+  <input type="hidden" name="batch_id" value="{{ batch.id }}">
+  <input type="hidden" name="tab_id" value="{{ tab_id }}" data-tab-id>
+  {% for name, value in claim_fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+  <span class="eyebrow">{{ batch.name }}</span>
+  <h1 data-claim-heading>{{ heading }}</h1>
+  <p class="muted"><strong data-live="rows_left">{{ snap.rows_left }}</strong> rows left. Opening a row reserves it for this tab, so others are handed different rows.</p>
+  <button type="submit">Start reviewing</button>
+</form>
+
+{% elif mode == 'view' %}
+<div class="review-head">
+  <div>
+    <span class="eyebrow">Page {{ row.page_number }} · Line {{ line_number }} · read-only</span>
+    <h1>Current values for this row.</h1>
+    <p>{% if row.holder_email %}<span class="presence">{{ row.holder_email }} is reviewing this row now.</span>{% else %}Nobody is reviewing this row right now.{% endif %}</p>
+  </div>
+  <a class="button" href="/batches/{{ batch.id }}/rows/{{ row.page_number }}/{{ line_number }}">Open to edit</a>
+</div>
+<section class="row-review-evidence">
+  <div class="row-frame"><img class="row-crop row-crop-large" src="/pages/{{ page_id }}/crop?line={{ line_number }}" alt="Complete census row {{ line_number }}"></div>
+</section>
+<section class="card">
+  <table><thead><tr><th>Field</th><th>Current value</th><th>AI reading</th><th>History</th></tr></thead><tbody>
+  {% for f in row.fields %}<tr><td>{{ f.field_name }}</td><td><strong>{{ f.value if f.value is not none else '—' }}</strong></td><td>{{ f.ai_value if f.ai_value is not none else '—' }}</td>
+    <td>{% for h in f.history %}<div class="history-item">{{ h.action }} “{{ h.value if h.value is not none else '—' }}” by {{ h.reviewer }} · {{ h.at.strftime('%b %d %H:%M') }} UTC</div>{% else %}<span class="muted">No decisions yet</span>{% endfor %}</td></tr>{% endfor %}
+  </tbody></table>
+</section>
+
+{% else %}{# mode == 'form': a row reserved for this tab #}
+{% set key = claim.lease_key %}
 <div class="review-head">
   <div>
     <span class="eyebrow">Page {{ page.page_number }} · Line {{ line_number }}</span>
-    <h1>Review this person once.</h1>
-    <p><strong>{{ row_count }}</strong> rows remaining · {{ field_count }} flagged fields</p>
+    <h1>{% if claim.reopened %}Reopen this finished row.{% else %}Review this person once.{% endif %}</h1>
+    <p><strong data-live="rows_left">{{ snap.rows_left }}</strong> rows left · {{ claim.fields|length }} field{{ '' if claim.fields|length == 1 else 's' }} on this row</p>
   </div>
-  <a class="secondary button" href="/review/rows/next?batch_id={{ batch.id }}&skip_page_id={{ page.id }}&skip_line={{ line_number }}">Skip this row</a>
+  <form method="post" action="/review/claim" data-claim-form>
+    {{ csrf_field(request) }}
+    <input type="hidden" name="batch_id" value="{{ batch.id }}">
+    <input type="hidden" name="tab_id" value="{{ claim.tab_id }}">
+    <input type="hidden" name="exclude_page_id" value="{{ key.page_id }}"><input type="hidden" name="exclude_line" value="{{ key.line_number }}">
+    <button class="secondary" type="submit">Skip this row</button>
+  </form>
 </div>
+{% if claim.reopened %}<p class="ws-banner info-banner">This row is finished. Each field shows its current saved value; saving adds a new decision under your name and keeps the history.</p>{% endif %}
 
-<form class="row-review-form" method="post" action="/review/rows/{{ candidates[0].run_id }}/{{ page.id }}/{{ line_number }}" data-review-form data-row-review>
+<form class="row-review-form" method="post" action="/review/rows/{{ key.run_id }}/{{ key.page_id }}/{{ key.line_number }}" data-review-form data-row-review
+      data-lease-run="{{ key.run_id }}" data-lease-page="{{ key.page_id }}" data-lease-line="{{ key.line_number }}"
+      data-lease-token="{{ claim.token }}" data-lease-tab="{{ claim.tab_id }}" data-row-url="{{ row_url }}">
+  {{ csrf_field(request) }}
+  <input type="hidden" name="tab_id" value="{{ claim.tab_id }}">
+  <input type="hidden" name="lease_token" value="{{ claim.token }}">
+  <input type="hidden" name="submission_id" value="{{ claim.submission_id }}">
   <div class="row-review-sticky">
     <section class="row-review-evidence">
       <div class="evidence-heading"><div><span class="eyebrow">Handwriting evidence</span><h2>Complete census row</h2></div><span>Line {{ line_number }}</span></div>
@@ -19,33 +65,36 @@
       <details><summary>Open full page for more context</summary><img class="full-page" src="/pages/{{ page.id }}/image" alt="Full census page"></details>
     </section>
     <div class="row-review-toolbar card">
-
       <label class="row-rationale">Decision note (optional)<input name="rationale" placeholder="One note applies to this row"></label>
       <button type="submit" data-save-row title="Keyboard shortcut: Command/Control + Enter">Save row &amp; next</button>
     </div>
   </div>
   <div class="review-field-grid">
-    {% for candidate in candidates %}
-    {% set display_confidence = 'low' if candidate.normalized_value is none or candidate.normalized_value == '' else candidate.model_confidence %}
-    <article class="review-field-card priority-{{ candidate.priority }}">
-      <input type="hidden" name="candidate_id" value="{{ candidate.id }}">
+    {% for f in claim.fields %}
+    {% set display_confidence = 'low' if f.ai_value is none or f.ai_value == '' else f.confidence %}
+    <article class="review-field-card priority-{{ f.priority }}">
+      <input type="hidden" name="candidate_id" value="{{ f.candidate_id }}">
+      <input type="hidden" name="version_{{ f.candidate_id }}" value="{{ f.version }}">
       <div class="review-field-heading">
-        <label for="value-{{ candidate.id }}">{{ candidate.field_name }}</label>
-        <span class="confidence confidence-{{ display_confidence }}">{{ 'no confidence' if candidate.source_pass == 'pearl_two_pass' else display_confidence }}</span>
+        <label for="value-{{ f.candidate_id }}">{{ f.field_name }}</label>
+        <span class="confidence confidence-{{ display_confidence }}">{{ display_confidence }}</span>
       </div>
-      <input id="value-{{ candidate.id }}" name="value_{{ candidate.id }}" value="{{ candidate.normalized_value or '' }}" data-review-value autocomplete="off">
-      <select name="resolution_{{ candidate.id }}" aria-label="Resolution for {{ candidate.field_name }}">
+      <input id="value-{{ f.candidate_id }}" name="value_{{ f.candidate_id }}" value="{{ f.value or '' }}" data-review-value autocomplete="off">
+      <select name="resolution_{{ f.candidate_id }}" aria-label="Resolution for {{ f.field_name }}">
         <option value="value">Use this reading</option>
         <option value="unreadable">Mark unreadable</option>
-        <option value="deferred">Defer this field</option>
+        {% if f.can_defer %}<option value="deferred">Defer this field</option>{% endif %}
       </select>
-      <p>{{ reasons[candidate.id]|join('; ') or ('Quality-control sample' if candidate.qc_sampled else 'Awaiting model calibration') }}</p>
-      {% if candidate.raw_value != candidate.normalized_value %}<small>Raw: {{ candidate.raw_value if candidate.raw_value is not none else '—' }}</small>{% endif %}
+      <p>{{ f.reasons|join('; ') or ('Finished · ' ~ f.status if claim.reopened else 'Quality-control sample') }}</p>
+      {% if f.value != f.ai_value %}<small>AI reading: {{ f.ai_value if f.ai_value is not none else '—' }}</small>{% elif f.raw_value != f.ai_value %}<small>Raw: {{ f.raw_value if f.raw_value is not none else '—' }}</small>{% endif %}
+      {% set history = histories.get(f.candidate_id, []) %}
+      {% if history %}<details class="field-history"><summary>History ({{ history|length }})</summary>{% for h in history %}<div class="history-item">{{ h.action }} “{{ h.value if h.value is not none else '—' }}” by {{ h.reviewer }} · {{ h.at.strftime('%b %d %H:%M') }} UTC</div>{% endfor %}</details>{% endif %}
     </article>
     {% endfor %}
   </div>
 </form>
 
 <details class="card line-context"><summary>All AI readings for this row</summary><div class="context-grid">{% for field in all_fields %}<div class="context-field"><span>{{ field.field_name }}</span><strong>{{ field.normalized_value if field.normalized_value is not none else '—' }}</strong></div>{% endfor %}</div></details>
-<script src="/static/review.js" defer></script>
+{% endif %}
 {% endblock %}
+{% block scripts %}<script src="/static/review.js" defer></script><script src="/static/workspace.js" defer></script>{% endblock %}

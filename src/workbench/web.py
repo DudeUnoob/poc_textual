@@ -1,41 +1,77 @@
 from __future__ import annotations
 
-import mimetypes
-import os
 import asyncio
+import logging
+import mimetypes
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from PIL import Image
-from sqlalchemy import text
 from provider_config import get_provider_config, require_credentials
 import pipelines
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
-from . import auth
+from . import admin, auth, csrf, workspace
 from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db
-from .progress import now_iso, run_snapshot, update_progress
+from .progress import now_iso, progress_data, run_snapshot, update_progress
 from .schema import get_schema
-from .services import (QUEUE_STATUSES, apply_decision, batch_ready, create_export,
-                       import_files, latest_candidate_run_id_query, queue_query, review_queue_count,
-                       review_row_count, update_page_manifest)
+from .services import (ManifestLocked, batch_ready, create_export, import_files, lock_manifest,
+                       manifest_locked, review_queue_count, review_run_id_for, unlock_manifest,
+                       update_page_manifest)
+
+log = logging.getLogger(__name__)
 
 TEMPLATES = Jinja2Templates(directory=str(__file__.replace("web.py", "templates")))
 TEMPLATES.env.filters["run_label"] = pipelines.label
 TEMPLATES.env.globals.update(is_catalog_model=pipelines.is_catalog_model,
                              pipeline_options=pipelines.PIPELINES,
-                             default_pipeline=pipelines.default_pipeline)
+                             default_pipeline=pipelines.default_pipeline,
+                             csrf_field=csrf.csrf_field)
 STATIC_DIR = __file__.replace("web.py", "static")
 DEFAULT_MODEL = get_provider_config().portkey_model
+
+# Snapshot streams (TDD "Streams run off the event loop"): poll, send on change,
+# keepalive comment when quiet, re-check the session now and then. Tests shorten these.
+STREAM_POLL_SECONDS = 1.0
+STREAM_KEEPALIVE_SECONDS = 15.0
+STREAM_RECHECK_SECONDS = 60.0
+
+# A user with a temporary password may only reach these until they change it.
+PASSWORD_CHANGE_PATHS = {"/account/password", "/logout"}
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _ago(moment: datetime | None) -> str:
+    if moment is None:
+        return ""
+    seconds = max(0, int((workspace.clock() - moment).total_seconds()))
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
+            count = seconds // size
+            return f"{count} {unit}{'s' if count != 1 else ''} ago"
+    return "just now"
+
+
+def _initials(email: str) -> str:
+    local = (email or "?").split("@")[0]
+    parts = [p for p in local.replace("_", ".").replace("-", ".").split(".") if p]
+    return "".join(p[0] for p in parts[:2]).upper() if len(parts) > 1 else local[:2].upper()
+
+
+TEMPLATES.env.filters["ago"] = _ago
+TEMPLATES.env.filters["initials"] = _initials
 
 
 def extraction_config(total_pages: int, model: str | None = None) -> dict:
@@ -61,26 +97,44 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Census Review Workbench", lifespan=lifespan)
+# Every POST except /login must echo the CSRF token (csrf.protect, a route dependency).
+app = FastAPI(title="Census Review Workbench", lifespan=lifespan, dependencies=[Depends(csrf.protect)])
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.include_router(admin.router)
+
+
+async def _gate(request: Request, call_next):
+    if auth.is_public(request.url.path):
+        return await call_next(request)
+    with SessionLocal() as session:
+        user = auth.user_from_session(session, request.cookies.get(auth.COOKIE_NAME))
+        if user:
+            session.expunge(user)
+    wants_html = request.method == "GET" and "text/html" in request.headers.get("accept", "")
+    if not user:
+        if wants_html:
+            target = quote(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
+            return RedirectResponse(f"/login?next={target}", status_code=303)
+        return Response("Sign in required", status_code=401)
+    request.state.user = user
+    if user.must_change_password and request.url.path not in PASSWORD_CHANGE_PATHS:
+        if wants_html:
+            return RedirectResponse("/account/password", status_code=303)
+        return Response("Change your temporary password first", status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
 async def require_sign_in(request: Request, call_next):
-    """Every page except sign-in, health and static files needs a signed-in user."""
+    """Every page except sign-in, health and static files needs a signed-in user.
+
+    Also issues the CSRF cookie; the token itself is checked by ``csrf.protect``.
+    """
     request.state.user = None
-    if not auth.is_public(request.url.path):
-        with SessionLocal() as session:
-            user = auth.user_from_session(session, request.cookies.get(auth.COOKIE_NAME))
-            if user:
-                session.expunge(user)
-        if not user:
-            if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
-                target = quote(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
-                return RedirectResponse(f"/login?next={target}", status_code=303)
-            return Response("Sign in required", status_code=401)
-        request.state.user = user
-    return await call_next(request)
+    csrf.token_for(request)
+    response = await _gate(request, call_next)
+    csrf.set_cookie(request, response)
+    return response
 
 
 def _set_session_cookie(response: Response, user: User) -> None:
@@ -102,7 +156,8 @@ async def login(request: Request, email: str = Form(...), password: str = Form(.
                    if auth.throttled(auth.normalize_email(email)) else "Email or password is incorrect.")
         await asyncio.sleep(0.5)
         return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": message, "email": email}, status_code=401)
-    response = RedirectResponse(auth.safe_next(next), status_code=303)
+    target = "/account/password" if user.must_change_password else auth.safe_next(next)
+    response = RedirectResponse(target, status_code=303)
     _set_session_cookie(response, user)
     return response
 
@@ -128,6 +183,8 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
             error = "Current password is incorrect."
         elif new != confirm:
             error = "The new passwords don't match."
+        elif new == current:
+            error = "Choose a password different from the current one."
         else:
             try:
                 auth.validate_new_password(new)
@@ -136,9 +193,12 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
         if error:
             return TEMPLATES.TemplateResponse(request, "password.html", {"error": error, "done": False}, status_code=400)
         user.password_hash = auth.hash_password(new)
+        user.must_change_password = False
         user.session_version += 1  # signs out other browsers
         session.commit()
         session.refresh(user)
+        session.expunge(user)
+        request.state.user = user
         response = TEMPLATES.TemplateResponse(request, "password.html", {"error": None, "done": True})
         _set_session_cookie(response, user)
         return response
@@ -192,31 +252,160 @@ def render_row_crop(image_path: str, line: int, schema, field: str | None = None
         return buffer.getvalue()
 
 
-@app.get("/")
-def dashboard(request: Request):
-    with SessionLocal() as session:
-        batches = session.scalars(select(Batch).options(joinedload(Batch.pages)).order_by(Batch.created_at.desc())).unique().all()
-        counts = {batch.id: review_row_count(session, batch.id) for batch in batches}
-        summaries = {}
-        for batch in batches:
-            latest_run = session.scalar(select(ExtractionRun).where(ExtractionRun.batch_id == batch.id).order_by(ExtractionRun.created_at.desc()))
-            ready, _ = batch_ready(batch)
-            census_pages = sum(page.kind == "census" and not page.import_error for page in batch.pages)
-            summaries[batch.id] = {
-                "pages": census_pages,
-                "ready": ready,
-                "run_status": latest_run.status if latest_run else None,
-                "next_step": (
-                    f"Review {counts[batch.id]} flagged rows" if counts[batch.id]
-                    else "Resume the paused extraction" if latest_run and latest_run.status == "failed"
-                    else "Extraction is in progress" if latest_run and latest_run.status in {"queued", "running"}
-                    else "Ready to start extraction" if ready and not latest_run
-                    else "Confirm the page manifest" if not ready
-                    else "No review items are waiting"
-                ),
-            }
-        return TEMPLATES.TemplateResponse(request, "dashboard.html", {"batches": batches, "counts": counts, "summaries": summaries})
+# --------------------------------------------------------------------------- dashboard
 
+def _run_progress(session: Session) -> dict[int, dict]:
+    """Newest run per batch: status and page progress (dashboard cards)."""
+    latest: dict[int, ExtractionRun] = {}
+    for run in session.scalars(select(ExtractionRun).order_by(ExtractionRun.id)):
+        latest[run.batch_id] = run
+    briefs = {}
+    for batch_id, run in latest.items():
+        progress = progress_data(run)
+        briefs[batch_id] = {"id": run.id, "status": run.status,
+                            "completed_pages": int(progress.get("completed_pages") or 0),
+                            "total_pages": int(progress.get("total_pages") or 0)}
+    return briefs
+
+
+def _dashboard_payload(session: Session, user: User) -> dict:
+    """Dashboard snapshot (workspace) plus each batch's newest run progress."""
+    payload = workspace.dashboard_snapshot(session, user=user)
+    runs = _run_progress(session)
+    for summary in payload["batches"]:
+        summary["run"] = runs.get(summary["batch_id"])
+    return payload
+
+
+def _next_step_hint(batch: Batch, run_status: str | None, summary: dict) -> str:
+    ready, _ = batch_ready(batch)
+    if summary["status"] == "in_review":
+        return f"{summary['rows_left']} rows left"
+    if run_status == "failed":
+        return "Resume the paused extraction"
+    if summary["status"] == "extracting":
+        return "Review opens when extraction finishes"
+    if not ready:
+        return "Confirm the page manifest"
+    if run_status is None:
+        return "Ready to start extraction"
+    return "No review items are waiting"
+
+
+@app.get("/")
+def dashboard(request: Request, tab: str = "mine"):
+    user = request.state.user
+    with SessionLocal() as session:
+        payload = _dashboard_payload(session, user)
+        batches = {b.id: b for b in session.scalars(select(Batch).options(joinedload(Batch.pages))).unique()}
+        summaries = payload["batches"]
+        mine_ids = set(payload["mine"])
+        mine = sorted((s for s in summaries if s["batch_id"] in mine_ids),
+                      key=lambda s: s["last_active_at"] or "", reverse=True)
+        for summary in summaries:
+            run = summary["run"]
+            summary["hint"] = _next_step_hint(batches[summary["batch_id"]], run["status"] if run else None, summary)
+            summary["others"] = [email for email in summary["present"] if email != user.email]
+            summary["continue_url"] = _continue_url(summary)
+        resume = next((s for s in mine if s["status"] == "in_review" and s["rows_left"]), None)
+        resume_page = None
+        if resume and resume["last_page_id"]:
+            resume_page = session.scalar(select(Page.page_number).where(Page.id == resume["last_page_id"]))
+    if resume and resume["last_active_at"]:
+        resume["last_active"] = datetime.fromisoformat(resume["last_active_at"])
+    tab = "all" if tab == "all" else "mine"
+    return TEMPLATES.TemplateResponse(request, "dashboard.html", {
+        "summaries": summaries, "mine": mine, "tab": tab, "shown": mine if tab == "mine" else summaries,
+        "resume": resume, "resume_page": resume_page, "has_batches": bool(summaries),
+    })
+
+
+def _continue_url(summary: dict) -> str:
+    url = f"/review/rows/next?batch_id={summary['batch_id']}"
+    if summary.get("last_page_id") and summary.get("last_line"):
+        url += f"&prefer_page_id={summary['last_page_id']}&prefer_line={summary['last_line']}"
+    return url
+
+
+async def _snapshot_events(request: Request, build):
+    """Send ``build()`` (run in a worker thread) whenever it changes; keepalive when quiet.
+
+    Re-checks the session cookie every STREAM_RECHECK_SECONDS and ends the stream with a
+    ``signed_out`` event once it is no longer valid (disabled, signed out elsewhere).
+    """
+    token = request.cookies.get(auth.COOKIE_NAME)
+    last, last_sent, checked = None, time.monotonic(), time.monotonic()
+    while not await request.is_disconnected():
+        if time.monotonic() - checked >= STREAM_RECHECK_SECONDS:
+            if not await run_in_threadpool(auth.session_still_valid, token):
+                yield ServerSentEvent(event="signed_out", data={"location": "/login"})
+                break
+            checked = time.monotonic()
+        try:
+            snapshot = await run_in_threadpool(build)
+        except Exception:  # locked or failing DB: end the stream; EventSource reconnects
+            log.exception("snapshot stream failed")
+            break
+        if snapshot != last:
+            yield ServerSentEvent(data=snapshot, event="snapshot", retry=2000)
+            last, last_sent = snapshot, time.monotonic()
+        elif time.monotonic() - last_sent >= STREAM_KEEPALIVE_SECONDS:
+            yield ServerSentEvent(comment="keepalive")
+            last_sent = time.monotonic()
+        await asyncio.sleep(STREAM_POLL_SECONDS)
+
+
+@app.get("/stream", response_class=EventSourceResponse)
+async def dashboard_stream(request: Request):
+    user = request.state.user
+
+    def build() -> dict:
+        with SessionLocal() as session:
+            return _dashboard_payload(session, user)
+
+    async for event in _snapshot_events(request, build):
+        yield event
+
+
+def _existing_batch(batch_id: int) -> int:
+    with SessionLocal() as session:
+        if session.get(Batch, batch_id) is None:
+            raise HTTPException(status_code=404, detail="Batch not found")
+    return batch_id
+
+
+def _parse_since(since: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(since) if since else None
+    except ValueError:
+        return None
+
+
+def _batch_payload(session: Session, batch_id: int, since: datetime | None, run_ids: list[int]) -> dict:
+    snapshot = workspace.batch_snapshot(session, batch_id=batch_id, since=since)
+    if run_ids:
+        runs = session.scalars(select(ExtractionRun).where(ExtractionRun.id.in_(run_ids),
+                                                           ExtractionRun.batch_id == batch_id)).all()
+        snapshot["run_cards"] = {str(run.id): run_snapshot(session, run) for run in runs}
+    return snapshot
+
+
+@app.get("/batches/{batch_id}/stream", response_class=EventSourceResponse)
+async def batch_stream(request: Request, batch_id: int = Depends(_existing_batch), since: str | None = None,
+                       runs: str | None = None):
+    """Batch and review pages: counts, reservations, recent saves, run progress (D9)."""
+    since_at = _parse_since(since)
+    run_ids = [int(part) for part in (runs or "").split(",") if part.strip().isdigit()][:10]
+
+    def build() -> dict:
+        with SessionLocal() as session:
+            return _batch_payload(session, batch_id, since_at, run_ids)
+
+    async for event in _snapshot_events(request, build):
+        yield event
+
+
+# --------------------------------------------------------------------------- batches
 
 @app.post("/batches")
 def create_batch(
@@ -242,20 +431,21 @@ def create_batch(
                       ground_truth_page=parsed_ground_truth_page)
         session.add(batch)
         session.flush()
+        workspace.record_upload(session, batch=batch, user=request.state.user)
         import_files(session, batch, files)
         session.commit()
         return RedirectResponse(f"/batches/{batch.id}", status_code=303)
 
 
 @app.get("/batches/{batch_id}")
-def batch_detail(request: Request, batch_id: int):
+def batch_detail(request: Request, batch_id: int, switched: int | None = None, error: str | None = None):
     with SessionLocal() as session:
         batch = session.scalar(select(Batch).where(Batch.id == batch_id).options(joinedload(Batch.pages)))
         if not batch:
             raise HTTPException(status_code=404, detail="Batch not found")
         ready, reason = batch_ready(batch)
         runs = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id).order_by(ExtractionRun.created_at.desc(), ExtractionRun.id.desc())).all()
-        review_run_id = session.scalar(select(latest_candidate_run_id_query(batch_id)))
+        review_run_id = review_run_id_for(session, batch_id)
         active = [run for run in runs if run.status in ("queued", "running", "cancel_requested")]
         current_runs = active or runs[:1]
         review_run = next((run for run in runs if run.id == review_run_id), None)
@@ -263,9 +453,55 @@ def batch_detail(request: Request, batch_id: int):
             current_runs.append(review_run)
         earlier_runs = [run for run in runs if run not in current_runs]
         run_snapshots = {run.id: run_snapshot(session, run) for run in runs}
+        snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
         queue_count = review_queue_count(session, batch_id)
-        row_count = review_row_count(session, batch_id)
-        return TEMPLATES.TemplateResponse(request, "batch.html", {"batch": batch, "ready": ready, "reason": reason, "runs": runs, "current_runs": current_runs, "earlier_runs": earlier_runs, "review_run_id": review_run_id, "run_snapshots": run_snapshots, "queue_count": queue_count, "row_count": row_count})
+        left_behind = (workspace.reviewed_field_count(session, batch_id=batch_id, run_id=batch.review_run_id)
+                       if snap["newer_run_id"] else 0)
+        return TEMPLATES.TemplateResponse(request, "batch.html", {
+            "batch": batch, "ready": ready, "reason": reason, "runs": runs, "current_runs": current_runs,
+            "earlier_runs": earlier_runs, "review_run_id": review_run_id, "run_snapshots": run_snapshots,
+            "queue_count": queue_count, "row_count": snap["rows_left"], "snap": snap,
+            "locked": manifest_locked(batch), "left_behind": left_behind, "switched": switched,
+            "error": error, "since": workspace.clock().isoformat(),
+            "stream_runs": ",".join(str(run.id) for run in current_runs),
+            "is_admin": request.state.user.role == "admin",
+        })
+
+
+@app.get("/batches/{batch_id}/open-row")
+def open_row(batch_id: int, page: int, line: int):
+    """The batch page's "Open a row: page __ line __" form (GET) → the single-row page."""
+    if page < 1 or line < 1:
+        raise HTTPException(status_code=400, detail="Page and line must be positive")
+    return RedirectResponse(f"/batches/{batch_id}/rows/{page}/{line}", status_code=303)
+
+
+@app.post("/batches/{batch_id}/review-run")
+def switch_review_run(request: Request, batch_id: int, run_id: int = Form(...)):
+    with SessionLocal() as session:
+        try:
+            left_behind = workspace.switch_review_run(session, batch_id=batch_id, to_run_id=run_id,
+                                                      user=request.state.user)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+    return RedirectResponse(f"/batches/{batch_id}?switched={left_behind}", status_code=303)
+
+
+@app.post("/batches/{batch_id}/manifest/{action}")
+def manifest_lock(request: Request, batch_id: int, action: str):
+    """Admin-only: unlock (or re-lock) page numbers and types once review has started (D12.1)."""
+    admin.require_admin(request)
+    if action not in {"unlock", "lock"}:
+        raise HTTPException(status_code=404, detail="Unknown manifest action")
+    with SessionLocal() as session:
+        batch = session.get(Batch, batch_id)
+        if not batch:
+            raise HTTPException(status_code=404, detail="Batch not found")
+        (unlock_manifest if action == "unlock" else lock_manifest)(session, batch, request.state.user)
+        session.commit()
+    return RedirectResponse(f"/batches/{batch_id}", status_code=303)
 
 
 @app.get('/batches/{batch_id}/models')
@@ -307,7 +543,7 @@ def configured_run_models() -> list[str]:
 
 
 @app.post("/pages/{page_id}/manifest")
-def confirm_page(page_id: int, page_number: str | None = Form(None), kind: str = Form(...)):
+def confirm_page(request: Request, page_id: int, page_number: str | None = Form(None), kind: str = Form(...)):
     try:
         parsed_page_number = int(page_number) if (page_number or "").strip() else None
     except ValueError:
@@ -317,7 +553,9 @@ def confirm_page(page_id: int, page_number: str | None = Form(None), kind: str =
         if not page:
             raise HTTPException(status_code=404, detail="Page not found")
         try:
-            update_page_manifest(page, parsed_page_number, kind)
+            update_page_manifest(page, parsed_page_number, kind, session=session, actor=request.state.user)
+        except ManifestLocked as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         session.commit()
@@ -513,128 +751,230 @@ def row_crop(page_id: int, line: int, field: str | None = None):
         return Response(render_row_crop(page.stored_path, line, schema, field), media_type="image/jpeg")
 
 
-@app.get("/review/next")
-def review_next(request: Request, batch_id: int, skip: int | None = None):
+# --------------------------------------------------------------------------- review
+#
+# GET pages only read (no-store); a row is reserved by POST /review/claim from the page
+# (workspace.js, or the no-JS "Start reviewing" button) with a tab id made fresh on each
+# page load (D11). Saves go through workspace.save_row, the only decision writer.
+
+def _batch_or_404(session: Session, batch_id: int) -> Batch:
+    batch = session.get(Batch, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    return batch
+
+
+def _page_context(request: Request, batch: Batch, snap: dict, **extra) -> dict:
+    return {"batch": batch, "snap": snap, "since": workspace.clock().isoformat(),
+            "me": request.state.user.email, **extra}
+
+
+def _render(request: Request, template: str, context: dict, status_code: int = 200):
+    return TEMPLATES.TemplateResponse(request, template, context, status_code=status_code, headers=NO_STORE)
+
+
+def _shell(request: Request, batch_id: int, claim: dict, heading: str):
     with SessionLocal() as session:
-        candidate = session.scalar(queue_query(batch_id, exclude_candidate_id=skip).options(joinedload(FieldCandidate.page).joinedload(Page.batch)))
-        if not candidate:
-            batch = session.get(Batch, batch_id)
-            if not batch:
-                raise HTTPException(status_code=404, detail="Batch not found")
-            return TEMPLATES.TemplateResponse(request, "queue_empty.html", {"batch": batch})
-        line_fields = session.scalars(select(FieldCandidate).where(
-            FieldCandidate.run_id == candidate.run_id,
-            FieldCandidate.page_id == candidate.page_id,
-            FieldCandidate.line_number == candidate.line_number,
-        ).order_by(FieldCandidate.field_name)).all()
-        queue_count = review_queue_count(session, batch_id)
-        review_reasons = list(dict.fromkeys([*candidate.reasons, *candidate.validation_warnings]))
-        return TEMPLATES.TemplateResponse(request, "review.html", {"candidate": candidate, "page": candidate.page, "batch": candidate.page.batch, "line_fields": line_fields, "queue_count": queue_count, "review_reasons": review_reasons})
+        batch = _batch_or_404(session, batch_id)
+        snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
+    claim = {key: value for key, value in claim.items() if value is not None}
+    return _render(request, "review_row.html", _page_context(
+        request, batch, snap, mode="shell", claim_fields=claim, heading=heading, tab_id=uuid.uuid4().hex))
+
+
+@app.get("/review/next")
+def review_next(batch_id: int):
+    """The per-field screen is gone (D6); old links land on the row screen."""
+    return RedirectResponse(f"/review/rows/next?batch_id={batch_id}", status_code=303)
 
 
 @app.get("/review/rows/next")
 def review_row_next(request: Request, batch_id: int, skip_page_id: int | None = None,
-                    skip_line: int | None = None):
-    """Review all risky fields on one visible census row in one action."""
+                    skip_line: int | None = None, prefer_page_id: int | None = None,
+                    prefer_line: int | None = None):
+    """Read-only shell; the page claims the next free row by POST /review/claim."""
+    return _shell(request, batch_id, {
+        "exclude_page_id": skip_page_id, "exclude_line": skip_line if skip_page_id is not None else None,
+        "prefer_page_id": prefer_page_id, "prefer_line": prefer_line if prefer_page_id is not None else None,
+    }, heading="Finding your next row…")
+
+
+def _census_page(session: Session, batch_id: int, page_number: int) -> Page:
+    page = session.scalar(select(Page).where(Page.batch_id == batch_id, Page.page_number == page_number,
+                                             Page.kind == "census").order_by(Page.id).limit(1))
+    if page is None:
+        raise HTTPException(status_code=404, detail=f"This batch has no census page {page_number}")
+    return page
+
+
+@app.get("/batches/{batch_id}/rows/{page_number}/{line}")
+def review_single_row(request: Request, batch_id: int, page_number: int, line: int, view: bool = False):
+    """One row by physical page number and line: reopen (claims via the page) or view read-only."""
     with SessionLocal() as session:
-        exclude_row = (
-            (skip_page_id, skip_line)
-            if skip_page_id is not None and skip_line is not None else None
-        )
-        candidate = session.scalar(
-            queue_query(batch_id, exclude_row=exclude_row)
-            .options(joinedload(FieldCandidate.page).joinedload(Page.batch))
-        )
-        if not candidate:
-            batch = session.get(Batch, batch_id)
-            if not batch:
-                raise HTTPException(status_code=404, detail="Batch not found")
-            return TEMPLATES.TemplateResponse(request, "queue_empty.html", {"batch": batch})
-        row_candidates = session.scalars(select(FieldCandidate).where(
-            FieldCandidate.run_id == candidate.run_id,
-            FieldCandidate.page_id == candidate.page_id,
-            FieldCandidate.line_number == candidate.line_number,
-            FieldCandidate.status.in_(QUEUE_STATUSES),
-        ).order_by(FieldCandidate.priority, FieldCandidate.field_name)).all()
+        batch = _batch_or_404(session, batch_id)
+        page = _census_page(session, batch_id, page_number)
+        if not view:
+            page_id = page.id
+        else:
+            try:
+                row = workspace.read_row(session, batch_id=batch_id, page_id=page.id, line=line)
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc))
+            snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
+            return _render(request, "review_row.html", _page_context(
+                request, batch, snap, mode="view", row=row, page_id=page.id, line_number=line))
+    return _shell(request, batch_id, {"page_id": page_id, "line": line},
+                  heading=f"Opening page {page_number}, line {line}…")
+
+
+def _form_int(form, name: str, required: bool = False) -> int | None:
+    raw = str(form.get(name) or "").strip()
+    if not raw:
+        if required:
+            raise HTTPException(status_code=400, detail=f"Missing {name}")
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid {name}") from None
+
+
+def _tab_id(form) -> str:
+    tab_id = str(form.get("tab_id") or "").strip()
+    if not tab_id or len(tab_id) > 64:
+        raise HTTPException(status_code=400, detail="Missing tab id; reload the page.")
+    return tab_id
+
+
+def _pair(form, page_key: str, line_key: str) -> tuple[int, int] | None:
+    page_id, line = _form_int(form, page_key), _form_int(form, line_key)
+    return (page_id, line) if page_id is not None and line is not None else None
+
+
+@app.post("/review/claim")
+async def claim(request: Request):
+    """Reserve a row for this tab: a specific one (page_id + line) or the next free one."""
+    form = await request.form()
+    batch_id = _form_int(form, "batch_id", required=True)
+    tab_id = _tab_id(form)
+    row = _pair(form, "page_id", "line")
+    user = request.state.user
+    with SessionLocal() as session:
+        try:
+            if row is not None:
+                result = workspace.claim_row(session, batch_id=batch_id, page_id=row[0], line=row[1], user=user,
+                                             tab_id=tab_id, takeover=str(form.get("takeover") or "") == "1")
+            else:
+                result = workspace.claim_next_row(session, batch_id=batch_id, user=user, tab_id=tab_id,
+                                                  prefer=_pair(form, "prefer_page_id", "prefer_line"),
+                                                  exclude=_pair(form, "exclude_page_id", "exclude_line"))
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+    return _render_claim(request, batch_id, tab_id, result)
+
+
+def _render_claim(request: Request, batch_id: int, tab_id: str, result):
+    with SessionLocal() as session:
+        batch = _batch_or_404(session, batch_id)
+        snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
+        context = _page_context(request, batch, snap, tab_id=tab_id)
+        if isinstance(result, workspace.QueueEmpty):
+            return _render(request, "queue_empty.html", context)
+        if isinstance(result, workspace.AllReserved):
+            return _render(request, "review_busy.html", {**context, "kind": "all_reserved", "result": result})
+        key = result.lease_key
+        page = session.get(Page, key.page_id)
+        context.update(page=page, line_number=key.line_number,
+                       row_url=f"/batches/{batch_id}/rows/{page.page_number}/{key.line_number}")
+        if isinstance(result, workspace.Held):
+            return _render(request, "review_busy.html", {**context, "kind": "held", "result": result})
+        if isinstance(result, workspace.OwnOtherTab):
+            return _render(request, "review_busy.html", {**context, "kind": "own_tab", "result": result})
         all_fields = session.scalars(select(FieldCandidate).where(
-            FieldCandidate.run_id == candidate.run_id,
-            FieldCandidate.page_id == candidate.page_id,
-            FieldCandidate.line_number == candidate.line_number,
-        ).order_by(FieldCandidate.field_name)).all()
-        reasons = {
-            item.id: list(dict.fromkeys([*item.reasons, *item.validation_warnings]))
-            for item in row_candidates
-        }
-        return TEMPLATES.TemplateResponse(request, "review_row.html", {
-            "page": candidate.page, "batch": candidate.page.batch,
-            "line_number": candidate.line_number, "candidates": row_candidates,
-            "all_fields": all_fields, "reasons": reasons,
-            "row_count": review_row_count(session, batch_id),
-            "field_count": review_queue_count(session, batch_id),
-        })
+            FieldCandidate.run_id == key.run_id, FieldCandidate.page_id == key.page_id,
+            FieldCandidate.line_number == key.line_number).order_by(FieldCandidate.field_name)).all()
+        histories = workspace.field_histories(session, [f.candidate_id for f in result.fields])
+        return _render(request, "review_row.html", {
+            **context, "mode": "form", "claim": result, "all_fields": all_fields, "histories": histories})
+
+
+@app.post("/review/leases/renew")
+async def renew_lease(request: Request):
+    form = await request.form()
+    key = workspace.LeaseKey(_form_int(form, "run_id", True), _form_int(form, "page_id", True),
+                             _form_int(form, "line", True))
+    with SessionLocal() as session:
+        result = workspace.renew(session, lease_key=key, user=request.state.user, tab_id=_tab_id(form),
+                                 token=str(form.get("token") or ""))
+    if isinstance(result, workspace.Lost):
+        return JSONResponse({"ok": False, "reason": result.reason, "holder": result.holder_email}, headers=NO_STORE)
+    return JSONResponse({"ok": True, "expires_at": result.isoformat()}, headers=NO_STORE)
+
+
+def _submitted_fields(form) -> list[dict]:
+    """The row form's fields, as typed: kept on every refusal so nothing is lost."""
+    fields = []
+    try:
+        candidate_ids = [int(value) for value in form.getlist("candidate_id")]
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid row review items") from None
+    for cid in candidate_ids:
+        try:
+            version = int(form[f"version_{cid}"])
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="This form is out of date; reload the row.") from None
+        resolution = str(form.get(f"resolution_{cid}") or "value")
+        fields.append({"candidate_id": cid, "version": version, "resolution": resolution,
+                       "value": str(form.get(f"value_{cid}") or "")})
+    return fields
 
 
 @app.post("/review/rows/{run_id}/{page_id}/{line_number}")
 async def decide_row(request: Request, run_id: int, page_id: int, line_number: int):
     form = await request.form()
-    reviewer = request.state.user.email
-    rationale = str(form.get("rationale") or "") or None
-    try:
-        candidate_ids = [int(value) for value in form.getlist("candidate_id")]
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="Invalid row review items")
+    fields = _submitted_fields(form)
+    submission_id = str(form.get("submission_id") or "").strip()
+    if not submission_id or len(submission_id) > 64:
+        raise HTTPException(status_code=400, detail="This form is out of date; reload the row.")
+    submission = workspace.RowSubmission(
+        run_id=run_id, page_id=page_id, line_number=line_number, tab_id=_tab_id(form),
+        submission_id=submission_id, token=str(form.get("lease_token") or "") or None,
+        rationale=str(form.get("rationale") or "") or None,
+        conflict_choice=str(form.get("conflict_choice") or "") or None,
+        fields=[workspace.FieldSubmission(
+            candidate_id=f["candidate_id"], expected_version=f["version"], resolution=f["resolution"],
+            value=f["value"] if f["resolution"] == "value" else None) for f in fields])
     with SessionLocal() as session:
-        candidates = session.scalars(select(FieldCandidate).where(
-            FieldCandidate.id.in_(candidate_ids),
-            FieldCandidate.run_id == run_id,
-            FieldCandidate.page_id == page_id,
-            FieldCandidate.line_number == line_number,
-            FieldCandidate.status.in_(QUEUE_STATUSES),
-        )).all()
-        if len(candidates) != len(set(candidate_ids)):
-            raise HTTPException(status_code=400, detail="One or more row fields are no longer reviewable")
-        deferred = False
         try:
-            for candidate in candidates:
-                resolution = str(form.get(f"resolution_{candidate.id}") or "value")
-                submitted = str(form.get(f"value_{candidate.id}") or "").strip()
-                if resolution == "unreadable":
-                    action, value = "unreadable", None
-                elif resolution == "deferred":
-                    action, value, deferred = "deferred", None, True
-                elif resolution == "value":
-                    current = (candidate.normalized_value or "").strip()
-                    action = "confirmed" if submitted == current else "corrected"
-                    value = submitted if action == "corrected" else None
-                else:
-                    raise ValueError("Invalid row resolution")
-                apply_decision(session, candidate, reviewer, action, value, rationale)
+            result = workspace.save_row(session, form=submission, user=request.state.user)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        page = session.get(Page, page_id)
-        if not page:
-            raise HTTPException(status_code=404, detail="Page not found")
-        batch_id = page.batch_id
-        session.commit()
-        skip = f"&skip_page_id={page_id}&skip_line={line_number}" if deferred else ""
-        return RedirectResponse(f"/review/rows/next?batch_id={batch_id}{skip}", status_code=303)
+    if isinstance(result, (workspace.Saved, workspace.Replayed)):
+        return RedirectResponse(result.next_url, status_code=303)
+    return _render_refusal(request, submission, fields, result)
 
 
-@app.post("/candidates/{candidate_id}/decision")
-def decide(request: Request, candidate_id: int, action: str = Form(...), value: str | None = Form(None), rationale: str | None = Form(None)):
-    reviewer = request.state.user.email
+def _render_refusal(request: Request, submission: workspace.RowSubmission, fields: list[dict], result):
+    """Held / Moved / Conflict: the typed values come back on screen, nothing was written."""
     with SessionLocal() as session:
-        candidate = session.get(FieldCandidate, candidate_id)
-        if not candidate:
-            raise HTTPException(status_code=404, detail="Review item not found")
-        try:
-            apply_decision(session, candidate, reviewer, action, value, rationale)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-        batch_id = candidate.page.batch_id
-        session.commit()
-        skip = f"&skip={candidate.id}" if action == "deferred" else ""
-        return RedirectResponse(f"/review/next?batch_id={batch_id}{skip}", status_code=303)
+        batch = _batch_or_404(session, result.batch_id)
+        snap = workspace.batch_snapshot(session, batch_id=batch.id, since=None)
+        page = session.get(Page, submission.page_id)
+        names = dict(session.execute(select(FieldCandidate.id, FieldCandidate.field_name)
+                                     .where(FieldCandidate.id.in_([f["candidate_id"] for f in fields]))).all())
+    for item in fields:
+        item["field_name"] = names.get(item["candidate_id"], "Field")
+    context = _page_context(request, batch, snap, page=page, line_number=submission.line_number,
+                            submission=submission, fields=fields, tab_id=submission.tab_id,
+                            row_url=f"/batches/{batch.id}/rows/{page.page_number}/{submission.line_number}",
+                            action=f"/review/rows/{submission.run_id}/{submission.page_id}/{submission.line_number}")
+    if isinstance(result, workspace.Conflict):
+        conflicts = {c.candidate_id: c for c in result.fields}
+        return _render(request, "review_conflict.html", {**context, "conflicts": conflicts}, status_code=409)
+    kind = "save_held" if isinstance(result, workspace.Held) else "moved"
+    return _render(request, "review_busy.html", {**context, "kind": kind, "result": result}, status_code=409)
 
 
 @app.post("/batches/{batch_id}/exports")

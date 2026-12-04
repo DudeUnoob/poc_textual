@@ -6,6 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from conftest import add_ready_user, row_form, row_post_data, use_csrf
+
 
 @pytest.fixture()
 def client():
@@ -21,7 +23,7 @@ def _sign_in(client, email: str, password: str):
 def test_anonymous_pages_redirect_and_writes_are_refused(client):
     page = client.get("/", headers={"accept": "text/html"}, follow_redirects=False)
     assert page.status_code == 303 and page.headers["location"].startswith("/login?next=")
-    for path in ("/batches", "/candidates/1/decision", "/review/rows/1/1/1"):
+    for path in ("/batches", "/review/claim", "/review/rows/1/1/1"):
         assert client.post(path, data={}).status_code == 401
     assert client.get("/pages/1/image").status_code == 401
     assert client.get("/runs/1/events").status_code == 401
@@ -34,21 +36,20 @@ def test_health_login_and_static_stay_public(client):
 
 
 def test_sign_in_sets_strict_httponly_cookie_and_wrong_password_fails(client):
-    from workbench.users import add_user
-    password = add_user("Reviewer.One@Example.edu")
+    password = add_ready_user("Reviewer.One@Example.edu")
     assert _sign_in(client, "reviewer.one@example.edu", "not-the-password").status_code == 401
     response = _sign_in(client, " REVIEWER.ONE@example.edu ", password)
     assert response.status_code == 303
-    cookie = response.headers["set-cookie"].lower()
+    cookie = next(c for c in response.headers.get_list("set-cookie") if c.startswith("census_session=")).lower()
     assert "httponly" in cookie and "samesite=strict" in cookie
     assert client.get("/", headers={"accept": "text/html"}, follow_redirects=False).status_code == 200
 
 
 def test_decisions_are_attributed_to_the_signed_in_user(client):
     from workbench.db import Batch, ExtractionRun, FieldCandidate, Page, ReviewDecision, SessionLocal
-    from workbench.users import add_user
-    password = add_user("attributed@example.edu")
+    password = add_ready_user("attributed@example.edu")
     _sign_in(client, "attributed@example.edu", password)
+    use_csrf(client)
     with SessionLocal() as session:
         batch = Batch(name="Auth", county="Bastrop", state="Texas", census_year=1950, enumeration_district="t")
         session.add(batch); session.flush()
@@ -58,10 +59,11 @@ def test_decisions_are_attributed_to_the_signed_in_user(client):
         candidate = FieldCandidate(run_id=run.id, page_id=page.id, line_number=1, field_name="Surname",
                                    raw_value="Lewis", normalized_value="Lewis", model_confidence="high",
                                    source_pass="t", row_legibility="clear")
-        session.add(candidate); session.commit(); candidate_id = candidate.id
+        session.add(candidate); session.commit(); candidate_id, batch_id = candidate.id, batch.id
+    claimed = client.post("/review/claim", data={"batch_id": batch_id, "tab_id": "tab-attr"})
+    form = row_form(claimed.text)
     # A forged "reviewer" form field is ignored; identity comes from the session.
-    response = client.post(f"/candidates/{candidate_id}/decision",
-                           data={"action": "confirmed", "reviewer": "someone-else"}, follow_redirects=False)
+    response = client.post(form["action"], data=row_post_data(form, reviewer="someone-else"), follow_redirects=False)
     assert response.status_code == 303
     with SessionLocal() as session:
         decision = session.scalar(select(ReviewDecision).where(ReviewDecision.candidate_id == candidate_id))
@@ -69,9 +71,10 @@ def test_decisions_are_attributed_to_the_signed_in_user(client):
 
 
 def test_password_change_and_disable_end_existing_sessions(client):
-    from workbench.users import add_user, disable_user
-    password = add_user("rotate@example.edu")
+    from workbench.users import disable_user
+    password = add_ready_user("rotate@example.edu")
     _sign_in(client, "rotate@example.edu", password)
+    use_csrf(client)
     other = TestClient(client.app)
     _sign_in(other, "rotate@example.edu", password)
     short = client.post("/account/password", data={"current": password, "new": "short", "confirm": "short"})
@@ -135,13 +138,14 @@ def test_session_cookie_is_secure_when_configured(client, monkeypatch):
     password = add_user("secure-cookie@example.edu")
     response = _sign_in(client, "secure-cookie@example.edu", password)
     assert response.status_code == 303
-    assert "secure" in [part.strip() for part in response.headers["set-cookie"].lower().split(";")]
+    for cookie in response.headers.get_list("set-cookie"):
+        assert "secure" in [part.strip() for part in cookie.lower().split(";")], cookie
 
 
 def test_wrong_current_password_is_refused_and_keeps_the_old_one(client):
-    from workbench.users import add_user
-    password = add_user("wrongcur@example.edu")
+    password = add_ready_user("wrongcur@example.edu")
     _sign_in(client, "wrongcur@example.edu", password)
+    use_csrf(client)
     refused = client.post("/account/password", data={"current": "not-my-password", "new": "a-much-longer-password",
                                                      "confirm": "a-much-longer-password"})
     assert refused.status_code == 400 and "Current password is incorrect" in refused.text
@@ -151,12 +155,13 @@ def test_wrong_current_password_is_refused_and_keeps_the_old_one(client):
 
 
 def test_logout_clears_the_cookie_and_signs_the_browser_out(client):
-    from workbench.users import add_user
-    password = add_user("logout@example.edu")
+    password = add_ready_user("logout@example.edu")
     _sign_in(client, "logout@example.edu", password)
+    assert client.post("/logout", follow_redirects=False).status_code == 403  # no CSRF token
+    use_csrf(client)
     response = client.post("/logout", follow_redirects=False)
     assert response.status_code == 303 and response.headers["location"] == "/login"
-    cleared = response.headers["set-cookie"].lower()
+    cleared = next(c for c in response.headers.get_list("set-cookie") if c.startswith("census_session=")).lower()
     assert cleared.startswith("census_session=") and ("max-age=0" in cleared or "expires=" in cleared)
     assert client.get("/", headers={"accept": "text/html"}, follow_redirects=False).status_code == 303
 

@@ -2,18 +2,23 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ request.state.csrf_token }}">
   <title>{% block title %}Census Review Workbench{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/progress.css">
   <link rel="stylesheet" href="/static/review-row.css">
+  <link rel="stylesheet" href="/static/workspace.css">
 </head>
 <body>
   <header><a class="brand" href="/">Census Review Workbench</a><span>1950 pilot</span>
     {% if request.state.user %}
-    <nav class="account"><span>{{ request.state.user.email }}</span><a href="/account/password">Change password</a>
-      <form method="post" action="/logout"><button type="submit" class="link-button">Sign out</button></form></nav>
+    <nav class="account"><span>{{ request.state.user.email }}</span>
+      {% if request.state.user.role == 'admin' %}<a href="/admin/users">Accounts</a>{% endif %}
+      <a href="/account/password">Change password</a>
+      <form method="post" action="/logout">{{ csrf_field(request) }}<button type="submit" class="link-button">Sign out</button></form></nav>
     {% endif %}
   </header>
   <main>{% block content %}{% endblock %}</main>
+  {% block scripts %}{% endblock %}
 </body>
 </html>
