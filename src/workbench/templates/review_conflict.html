@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Row changed · {{ batch.name }}{% endblock %}
+{% block content %}
+{% include "_review_live.html" %}
+<section class="card busy-card">
+  <span class="eyebrow">Page {{ page.page_number }} · Line {{ line_number }} · not saved yet</span>
+  <h1>This row changed after you opened it.</h1>
+  <p class="muted">Someone saved {{ conflicts|length }} of these field{{ '' if conflicts|length == 1 else 's' }} while you were working. Compare and choose which values to keep; nothing has been overwritten.</p>
+  <table class="conflict-table">
+    <thead><tr><th>Field</th><th>Your value</th><th>Their value</th><th>Saved by</th></tr></thead>
+    <tbody>
+    {% for f in fields %}{% set c = conflicts.get(f.candidate_id) %}
+      <tr class="{{ 'is-conflict' if c else '' }}">
+        <td>{{ f.field_name }}</td>
+        <td><strong>{% if f.resolution == 'value' %}{{ f.value if f.value != '' else '(blank)' }}{% else %}{{ f.resolution }}{% endif %}</strong></td>
+        <td>{% if c %}<strong>{% if c.theirs_action in ['unreadable', 'deferred'] %}{{ c.theirs_action }}{% else %}{{ c.theirs_value if c.theirs_value is not none else '—' }}{% endif %}</strong>{% else %}<span class="muted">unchanged</span>{% endif %}</td>
+        <td>{% if c and c.theirs_by %}{{ c.theirs_by }} · {{ c.theirs_at.strftime('%b %d %H:%M') }} UTC{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="actions-row conflict-actions">
+    {% for choice in ['keep_mine', 'keep_theirs'] %}
+    <form method="post" action="{{ action }}" data-review-form>
+      {{ csrf_field(request) }}
+      <input type="hidden" name="tab_id" value="{{ submission.tab_id }}">
+      <input type="hidden" name="lease_token" value="{{ submission.token or '' }}">
+      <input type="hidden" name="submission_id" value="{{ submission.submission_id }}">
+      <input type="hidden" name="rationale" value="{{ submission.rationale or '' }}">
+      <input type="hidden" name="conflict_choice" value="{{ choice }}">
+      {% for f in fields %}{% set c = conflicts.get(f.candidate_id) %}
+      <input type="hidden" name="candidate_id" value="{{ f.candidate_id }}">
+      <input type="hidden" name="version_{{ f.candidate_id }}" value="{{ c.current_version if c else f.version }}">
+      <input type="hidden" name="resolution_{{ f.candidate_id }}" value="{{ f.resolution }}">
+      <input type="hidden" name="value_{{ f.candidate_id }}" value="{{ f.value }}">
+      {% endfor %}
+      {% if choice == 'keep_mine' %}<button type="submit">Keep mine</button><small class="muted">Saves your values over theirs; both stay in the history.</small>
+      {% else %}<button type="submit" class="secondary">Keep theirs</button><small class="muted">Discards your values for this row.</small>{% endif %}
+    </form>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/workspace.js" defer></script>{% endblock %}

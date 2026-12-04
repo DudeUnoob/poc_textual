@@ -10,8 +10,6 @@ outputs
 secrets
 __pycache__
 .pytest_cache
-data/ground_truth
-data/raw_images
-data/outputs
-data/workbench
 results
+# Research data never goes into the image; the app stores its own files in a mounted volume.
+data

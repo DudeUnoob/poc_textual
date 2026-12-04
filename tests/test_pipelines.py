@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from conftest import sign_in_new_user
 from PIL import Image
 from sqlalchemy import select
 
@@ -101,6 +102,7 @@ def test_workbench_queues_and_compares_both_pipelines(monkeypatch):
     from workbench.web import app
     from workbench.db import Batch, Page, ExtractionRun, FieldCandidate, SessionLocal
     with TestClient(app) as client:
+        sign_in_new_user(client)
         batch_id, page_id = _batch(SessionLocal, Batch, Page)
         page = client.get(f'/batches/{batch_id}')
         assert 'Transcription Pearl pipeline' in page.text and 'name="pipeline"' in page.text
@@ -136,6 +138,7 @@ def test_default_pipeline_setting_controls_unspecified_runs(monkeypatch):
     from workbench.web import app
     from workbench.db import Batch, Page, ExtractionRun, SessionLocal
     with TestClient(app) as client:
+        sign_in_new_user(client)
         batch_id, _ = _batch(SessionLocal, Batch, Page)
         assert '<option value="pearl" selected>' in client.get(f'/batches/{batch_id}').text
         client.post(f'/batches/{batch_id}/runs', data={'model_choice': 'both'}, follow_redirects=False)
@@ -178,6 +181,7 @@ def test_both_pipelines_keep_default_run_as_review_source(monkeypatch):
     from workbench.db import Batch, Page, ExtractionRun, FieldCandidate, SessionLocal
     from workbench.services import latest_candidate_run_id_query
     with TestClient(app) as client:
+        sign_in_new_user(client)
         batch_id, page_id = _batch(SessionLocal, Batch, Page)
         client.post(f'/batches/{batch_id}/runs', data={'model_choice': 'both', 'pipeline': 'both'}, follow_redirects=False)
         with SessionLocal() as session:
@@ -199,7 +203,9 @@ def test_both_pipelines_keep_default_run_as_review_source(monkeypatch):
         page = client.get(f'/batches/{batch_id}').text
         assert page.count('class="run-card current-run"') == 4  # every active run has live progress and Stop
         assert 'Feeds the review queue' in page and 'Comparison draft' in page
-        review = client.get(f'/review/rows/next?batch_id={batch_id}', follow_redirects=True).text
+        # GET only renders the shell; the page reserves its row by POST /review/claim (D11).
+        assert client.get(f'/review/rows/next?batch_id={batch_id}').status_code == 200
+        review = client.post('/review/claim', data={'batch_id': batch_id, 'tab_id': 'tab-1'}).text
         assert 'Jones' in review and 'Jonas' not in review
         with SessionLocal() as session:
             for run in runs:
@@ -241,6 +247,7 @@ def test_failed_review_source_run_keeps_its_resume_card(monkeypatch):
     from workbench.web import app
     from workbench.db import Batch, Page, ExtractionRun, FieldCandidate, SessionLocal
     with TestClient(app) as client:
+        sign_in_new_user(client)
         batch_id, page_id = _batch(SessionLocal, Batch, Page)
         with SessionLocal() as session:
             source = ExtractionRun(batch_id=batch_id, model='@anthropic-test/vision', status='failed',

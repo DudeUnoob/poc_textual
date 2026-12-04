@@ -1,0 +1,24 @@
+{# The reviewer's typed values, re-posted as-is by Retry (same submission id; nothing was written). #}
+<form method="post" action="{{ action }}" class="kept-form" data-review-form>
+  {{ csrf_field(request) }}
+  <input type="hidden" name="tab_id" value="{{ submission.tab_id }}">
+  <input type="hidden" name="lease_token" value="{{ submission.token or '' }}">
+  <input type="hidden" name="submission_id" value="{{ submission.submission_id }}">
+  <input type="hidden" name="rationale" value="{{ submission.rationale or '' }}">
+  <div class="review-field-grid">
+  {% for f in fields %}
+    <article class="review-field-card">
+      <input type="hidden" name="candidate_id" value="{{ f.candidate_id }}">
+      <input type="hidden" name="version_{{ f.candidate_id }}" value="{{ f.version }}">
+      <input type="hidden" name="resolution_{{ f.candidate_id }}" value="{{ f.resolution }}">
+      <label for="kept-{{ f.candidate_id }}">{{ f.field_name }}{% if f.resolution != 'value' %} · {{ f.resolution }}{% endif %}</label>
+      <input id="kept-{{ f.candidate_id }}" name="value_{{ f.candidate_id }}" value="{{ f.value }}" data-review-value autocomplete="off">
+    </article>
+  {% endfor %}
+  </div>
+  <div class="actions-row">
+    <button type="submit">Retry save</button>
+    <a class="button secondary" href="/review/rows/next?batch_id={{ batch.id }}&skip_page_id={{ page.id }}&skip_line={{ line_number }}">Go to next row</a>
+    <a class="button ghost" href="{{ row_url }}?view=1">View read-only</a>
+  </div>
+</form>
