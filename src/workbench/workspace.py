@@ -223,6 +223,8 @@ class BatchSummary:
     last_page_id: int | None = None
     last_line: int | None = None
     last_active_at: datetime | None = None
+    changed_fields: int = 0                       # my final values later changed by someone else
+    changed_by: list[str] = field(default_factory=list)
 
     def as_json(self) -> dict:
         data = asdict(self)
@@ -808,6 +810,38 @@ def batch_snapshot(s: Session, *, batch_id: int, since: datetime | None) -> dict
     }
 
 
+def changed_by_others(s: Session, *, reviewer: str, batch_id: int | None = None) -> dict[int, dict[int, str]]:
+    """Fields whose newest final value came from someone else and differs from my last final value.
+
+    Returns {batch_id: {candidate_id: other reviewer}}; only the batch's review run counts.
+    """
+    mine = (select(ReviewDecision.candidate_id)
+            .where(ReviewDecision.reviewer == reviewer, ReviewDecision.action.in_(FINAL_STATUSES))
+            .distinct())
+    effective_run = func.coalesce(Batch.review_run_id, latest_candidate_run_id_query(Batch.id))
+    query = (select(Page.batch_id, ReviewDecision.candidate_id, ReviewDecision.reviewer, ReviewDecision.value)
+             .select_from(ReviewDecision)
+             .join(FieldCandidate, FieldCandidate.id == ReviewDecision.candidate_id)
+             .join(Page, Page.id == FieldCandidate.page_id)
+             .join(Batch, Batch.id == Page.batch_id)
+             .where(ReviewDecision.candidate_id.in_(mine), ReviewDecision.action.in_(FINAL_STATUSES),
+                    FieldCandidate.run_id == effective_run)
+             .order_by(ReviewDecision.candidate_id, ReviewDecision.based_on_version, ReviewDecision.id))
+    if batch_id is not None:
+        query = query.where(Page.batch_id == batch_id)
+    last: dict[int, tuple[int, str, str | None]] = {}
+    my_last: dict[int, str | None] = {}
+    for b_id, candidate_id, who, value in s.execute(query).all():
+        last[candidate_id] = (b_id, who, value)
+        if who == reviewer:
+            my_last[candidate_id] = value
+    changed: dict[int, dict[int, str]] = {}
+    for candidate_id, (b_id, who, value) in last.items():
+        if who != reviewer and value != my_last.get(candidate_id):
+            changed.setdefault(b_id, {})[candidate_id] = who
+    return changed
+
+
 def _summaries(s: Session, user: User) -> tuple[list[BatchSummary], dict[int, BatchMember]]:
     now = _now()
     batches = s.scalars(select(Batch).order_by(Batch.created_at.desc(), Batch.id.desc())).all()
@@ -824,8 +858,10 @@ def _summaries(s: Session, user: User) -> tuple[list[BatchSummary], dict[int, Ba
     for batch_id, status in s.execute(select(ExtractionRun.batch_id, ExtractionRun.status)
                                       .order_by(ExtractionRun.id)).all():
         run_status[batch_id] = status  # the newest run wins
+    changed = changed_by_others(s, reviewer=user.email)
     summaries = []
     for batch in batches:
+        batch_changes = changed.get(batch.id, {})
         batch_counts = counts.get(batch.id, {"rows_total": 0, "rows_left": 0, "deferred": 0})
         member = members.get(batch.id)
         summaries.append(BatchSummary(
@@ -842,6 +878,8 @@ def _summaries(s: Session, user: User) -> tuple[list[BatchSummary], dict[int, Ba
             last_page_id=member.last_page_id if member else None,
             last_line=member.last_line if member else None,
             last_active_at=member.last_active_at if member else None,
+            changed_fields=len(batch_changes),
+            changed_by=sorted(set(batch_changes.values())),
         ))
     return summaries, members
 

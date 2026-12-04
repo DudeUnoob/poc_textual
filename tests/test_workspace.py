@@ -435,6 +435,33 @@ def test_reopened_row_shows_the_correction_and_saving_untouched_keeps_it(ws):
     assert _call(workspace.my_batches, user=bob)[0].my_rows_reviewed == 1
 
 
+def test_changed_by_marks_my_fields_someone_else_later_changed(ws):
+    workspace, _ = ws
+    batch_id, page_id, _ = _batch(rows=1)
+    alice, bob = _user(), _user()
+    claim = _call(workspace.claim_next_row, batch_id=batch_id, user=alice, tab_id="a1")
+    _call(workspace.save_row, form=_form(ws, claim, values={"Surname": "Louis"}), user=alice)
+
+    # Bob reopens and confirms Alice's values unchanged: not a change.
+    reopened = _call(workspace.claim_row, batch_id=batch_id, page_id=page_id, line=1, user=bob, tab_id="b1")
+    _call(workspace.save_row, form=_form(ws, reopened), user=bob)
+    assert _call(workspace.my_batches, user=alice)[0].changed_fields == 0
+
+    # Bob reopens again and corrects the surname: Alice sees one changed field by Bob; Bob sees none.
+    reopened = _call(workspace.claim_row, batch_id=batch_id, page_id=page_id, line=1, user=bob, tab_id="b2")
+    _call(workspace.save_row, form=_form(ws, reopened, values={"Surname": "Lewis"}), user=bob)
+    mine = _call(workspace.my_batches, user=alice)[0]
+    assert (mine.changed_fields, mine.changed_by) == (1, [bob.email])
+    assert _call(workspace.my_batches, user=bob)[0].changed_fields == 0
+    snapshot = _call(workspace.dashboard_snapshot, user=alice)
+    assert next(b for b in snapshot["batches"] if b["batch_id"] == batch_id)["changed_fields"] == 1
+
+    # Alice puts her value back: the newest value is hers again, so no marker.
+    reopened = _call(workspace.claim_row, batch_id=batch_id, page_id=page_id, line=1, user=alice, tab_id="a2")
+    _call(workspace.save_row, form=_form(ws, reopened, values={"Surname": "Louis"}), user=alice)
+    assert _call(workspace.my_batches, user=alice)[0].changed_fields == 0
+
+
 def test_canonical_value_follows_version_not_clock(ws):
     from workbench.db import FieldCandidate, ReviewDecision
     batch_id, page_id, run_id = _batch(rows=1, fields=("Surname",))

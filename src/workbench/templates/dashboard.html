@@ -37,6 +37,7 @@
       <div class="head"><a class="bcard-name" href="/batches/{{ b.batch_id }}">{{ b.name }}</a><span class="ws-pill {{ label[1] }}" data-live="status">{{ label[0] }}</span></div>
       <span class="muted">{{ b.county }} · ED {{ b.enumeration_district }} ·
         {% if b.uploaded_by_me %}Uploaded by you{% elif b.uploader_email %}Uploaded by {{ b.uploader_email }}{% else %}Uploader not recorded{% endif %}{% if b.my_rows_reviewed %} · you reviewed {{ b.my_rows_reviewed }} row{{ '' if b.my_rows_reviewed == 1 else 's' }}{% endif %}</span>
+      <span class="changed-note" data-live="changed"{% if not b.changed_fields %} hidden{% endif %}>{% if b.changed_fields %}Changed by {{ b.changed_by|join(', ') }} · {{ b.changed_fields }} field{{ '' if b.changed_fields == 1 else 's' }}{% endif %}</span>
       {% if b.status == 'extracting' and b.run %}
       <div class="bar"><i data-live="bar" style="width:{{ (100 * b.run.completed_pages / b.run.total_pages)|round|int if b.run.total_pages else 0 }}%"></i></div>
       <div class="stats" data-live="stats">Page <b>{{ b.run.completed_pages }}</b> of {{ b.run.total_pages }}</div>

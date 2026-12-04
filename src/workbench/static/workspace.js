@@ -106,6 +106,13 @@
           return av;
         }));
       }
+      const changed = card.querySelector('[data-live="changed"]');
+      if (changed) {
+        changed.textContent = b.changed_fields
+          ? `Changed by ${b.changed_by.join(", ")} · ${b.changed_fields} field${b.changed_fields === 1 ? "" : "s"}`
+          : "";
+        changed.hidden = !b.changed_fields;
+      }
       setLive("rows_left", b.rows_left, card);
       setLive("rows_total", b.rows_total, card);
       setLive("others", others.length ? `${others.join(", ")} ${others.length === 1 ? "is" : "are"} reviewing here now` : "", card);

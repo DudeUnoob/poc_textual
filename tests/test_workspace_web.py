@@ -246,6 +246,26 @@ def test_reopening_a_corrected_row_shows_and_keeps_the_correction(app, clock):
     assert "Louis" in view and alice_email in view
 
 
+def test_the_original_reviewer_sees_changed_by_on_the_card_and_the_row(app, clock):
+    batch_id, page_id, _ = _batch(rows=1)
+    alice, alice_email = _client(app)
+    bob, bob_email = _client(app)
+    form = row_form(_claim(alice, batch_id, "t-alice", page_id=page_id, line=1).text)
+    alice.post(form["action"], data=row_post_data(form, values={"Surname": "Louis"}))
+    assert "Changed by" not in alice.get("/").text
+
+    form = row_form(_claim(bob, batch_id, "t-bob", page_id=page_id, line=1).text)
+    bob.post(form["action"], data=row_post_data(form, values={"Surname": "Lewis"}))
+
+    dashboard = alice.get("/").text
+    assert f"Changed by {bob_email} · 1 field" in dashboard
+    assert "Changed by" not in bob.get("/").text
+    view = alice.get(f"/batches/{batch_id}/rows/1/1?view=1").text
+    assert f"Changed by {bob_email}" in view
+    reopened = _claim(alice, batch_id, "t-alice2", page_id=page_id, line=1).text
+    assert f"Changed by {bob_email}" in reopened
+
+
 def test_a_save_after_the_review_moved_runs_is_refused_with_values_kept(app, clock):
     from workbench.db import ExtractionRun, FieldCandidate, SessionLocal
     batch_id, page_id, run_id = _batch(rows=2)

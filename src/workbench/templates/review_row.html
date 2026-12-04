@@ -1,4 +1,11 @@
 {% extends "base.html" %}
+{% macro changed_note(history, me) -%}
+{%- set finals = history|selectattr('action', 'in', ['confirmed', 'corrected', 'unreadable'])|list -%}
+{%- set mine = finals|selectattr('reviewer', 'equalto', me)|list -%}
+{%- if finals and mine and finals[-1].reviewer != me and finals[-1].value != mine[-1].value -%}
+<span class="changed-note">Changed by {{ finals[-1].reviewer }}</span>
+{%- endif -%}
+{%- endmacro %}
 {% block title %}{% if mode == 'form' %}Review line {{ line_number }}{% else %}Review{% endif %} · {{ batch.name }}{% endblock %}
 {% block content %}
 {% include "_review_live.html" %}
@@ -28,7 +35,7 @@
 </section>
 <section class="card">
   <table><thead><tr><th>Field</th><th>Current value</th><th>AI reading</th><th>History</th></tr></thead><tbody>
-  {% for f in row.fields %}<tr><td>{{ f.field_name }}</td><td><strong>{{ f.value if f.value is not none else '—' }}</strong></td><td>{{ f.ai_value if f.ai_value is not none else '—' }}</td>
+  {% for f in row.fields %}<tr><td>{{ f.field_name }} {{ changed_note(f.history, request.state.user.email) }}</td><td><strong>{{ f.value if f.value is not none else '—' }}</strong></td><td>{{ f.ai_value if f.ai_value is not none else '—' }}</td>
     <td>{% for h in f.history %}<div class="history-item">{{ h.action }} “{{ h.value if h.value is not none else '—' }}” by {{ h.reviewer }} · {{ h.at.strftime('%b %d %H:%M') }} UTC</div>{% else %}<span class="muted">No decisions yet</span>{% endfor %}</td></tr>{% endfor %}
   </tbody></table>
 </section>
@@ -88,6 +95,7 @@
       <p>{{ f.reasons|join('; ') or ('Finished · ' ~ f.status if claim.reopened else 'Quality-control sample') }}</p>
       {% if f.value != f.ai_value %}<small>AI reading: {{ f.ai_value if f.ai_value is not none else '—' }}</small>{% elif f.raw_value != f.ai_value %}<small>Raw: {{ f.raw_value if f.raw_value is not none else '—' }}</small>{% endif %}
       {% set history = histories.get(f.candidate_id, []) %}
+      {{ changed_note(history, request.state.user.email) }}
       {% if history %}<details class="field-history"><summary>History ({{ history|length }})</summary>{% for h in history %}<div class="history-item">{{ h.action }} “{{ h.value if h.value is not none else '—' }}” by {{ h.reviewer }} · {{ h.at.strftime('%b %d %H:%M') }} UTC</div>{% endfor %}</details>{% endif %}
     </article>
     {% endfor %}
