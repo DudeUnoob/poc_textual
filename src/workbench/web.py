@@ -447,10 +447,14 @@ def batch_detail(request: Request, batch_id: int, switched: int | None = None, e
         runs = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id).order_by(ExtractionRun.created_at.desc(), ExtractionRun.id.desc())).all()
         review_run_id = review_run_id_for(session, batch_id)
         active = [run for run in runs if run.status in ("queued", "running", "cancel_requested")]
-        current_runs = active or runs[:1]
+        current_runs = active.copy() or runs[:1]
         review_run = next((run for run in runs if run.id == review_run_id), None)
         if review_run and review_run.status == "failed" and review_run not in current_runs:
             current_runs.append(review_run)
+        # A source can fail before saving its first page, leaving no review_run_id.
+        latest_source = next((run for run in runs if not run.config.get("comparison_only")), None)
+        if latest_source and latest_source.status == "failed" and latest_source not in current_runs:
+            current_runs.append(latest_source)
         earlier_runs = [run for run in runs if run not in current_runs]
         run_snapshots = {run.id: run_snapshot(session, run) for run in runs}
         snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
@@ -459,6 +463,7 @@ def batch_detail(request: Request, batch_id: int, switched: int | None = None, e
                        if snap["newer_run_id"] else 0)
         return TEMPLATES.TemplateResponse(request, "batch.html", {
             "batch": batch, "ready": ready, "reason": reason, "runs": runs, "current_runs": current_runs,
+            "has_active_runs": bool(active),
             "earlier_runs": earlier_runs, "review_run_id": review_run_id, "run_snapshots": run_snapshots,
             "queue_count": queue_count, "row_count": snap["rows_left"], "snap": snap,
             "locked": manifest_locked(batch), "left_behind": left_behind, "switched": switched,
@@ -531,7 +536,10 @@ def compare_model_drafts(request: Request, batch_id: int, page: int = 1):
                 row['drafts'][idx]=candidate
         rows=sorted(grouped.values(),key=lambda r:(r['page_number'] or 0,r['line'],r['field']))
         total=len(rows)
+        review_id = review_run_id_for(session, batch_id)
+        review_run = session.get(ExtractionRun, review_id) if review_id is not None else None
         return TEMPLATES.TemplateResponse(request,'model_comparison.html',{'batch':batch,'models':models,
+            'review_run': review_run,
             'runs':runs,'rows':rows[(page-1)*100:page*100],'page':page,'total':total,'has_next':page*100<total})
 
 
@@ -578,7 +586,8 @@ def remove_import_error(page_id: int):
 
 
 @app.post("/batches/{batch_id}/runs")
-def queue_run(batch_id: int, model_choice: str = Form('primary'), pipeline: str | None = Form(None)):
+def queue_run(batch_id: int, model_choice: str = Form('primary'),
+              pipeline: str | None = Form(None), compare_pipelines: bool = Form(False)):
     settings = get_provider_config()
     choices = {'primary':[settings.portkey_model], 'comparison':[settings.comparison_model],
                'both':[settings.portkey_model,settings.comparison_model]}
@@ -588,6 +597,8 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'), pipeline: str 
         raise HTTPException(status_code=400, detail='Comparison requires two distinct configured models')
     try:
         selected_pipelines = pipelines.selection(pipeline or pipelines.default_pipeline())
+        if compare_pipelines:
+            selected_pipelines += [key for key in pipelines.PIPELINES if key not in selected_pipelines]
         selected_models = [pipelines.compose(p, base) for p in selected_pipelines for base in choices[model_choice]]
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -606,8 +617,9 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'), pipeline: str 
         total_pages = sum(1 for page in batch.pages if page.kind == "census")
         for index, model in enumerate(selected_models):
             config = extraction_config(total_pages, model)
-            # The first selection (default pipeline, primary model) feeds the review queue;
-            # the rest of a multi-run request are side-by-side comparison drafts.
+            # Keep the chosen review model first, even when Pearl is selected.
+            if len(selected_models) > 1 and pipeline != "both":
+                config["review_model"] = selected_models[0]
             config["comparison_only"] = index > 0
             session.add(ExtractionRun(batch_id=batch.id, model=model,
                 prompt_version=settings.snapshot(model)['prompt_version'], config=config))

@@ -10,6 +10,12 @@ document.querySelectorAll("[data-run-id]").forEach((card) => {
 
   function render(data) {
     card.dataset.status = data.status;
+    const rerun = document.querySelector(".rerun-panel");
+    if (rerun) {
+      rerun.hidden = Boolean(document.querySelector(
+        '.current-run:is([data-status="queued"], [data-status="running"], [data-status="cancel_requested"])'
+      ));
+    }
     setText("[data-status]", data.status.replaceAll("_", " "));
     setText("[data-message]", data.message);
     setText("[data-completed]", data.completed_pages);

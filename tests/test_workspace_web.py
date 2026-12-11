@@ -441,6 +441,19 @@ def test_streams_send_a_snapshot_and_close_once_the_session_is_revoked(app, cloc
     alice, alice_email = _client(app)
     _claim(alice, batch_id, "t-alice")
 
+    # TestClient buffers the response until the stream closes. Observe the first
+    # batch snapshot before revocation and bound the dashboard probe to one event.
+    batch_ready = threading.Event()
+    snapshot_events = web._snapshot_events
+
+    async def observe_stream(request, build):
+        async for event in snapshot_events(request, build):
+            yield event
+            if request.url.path == "/stream":
+                break
+            batch_ready.set()
+
+    monkeypatch.setattr(web, "_snapshot_events", observe_stream)
     dashboard = TestClient(app)
     sign_in(dashboard, alice_email)
 
@@ -453,6 +466,7 @@ def test_streams_send_a_snapshot_and_close_once_the_session_is_revoked(app, cloc
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
+    assert batch_ready.wait(timeout=10)
     # A normal request completes while the stream is open (polls run off the event loop).
     assert TestClient(app).get("/healthz").json() == {"status": "ok"}
     with dashboard.stream("GET", "/stream") as response:

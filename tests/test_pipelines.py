@@ -261,3 +261,77 @@ def test_failed_review_source_run_keeps_its_resume_card(monkeypatch):
             session.commit(); source_id = source.id
         page = client.get(f'/batches/{batch_id}').text
         assert f'data-run-id="{source_id}"' in page and f'/runs/{source_id}/resume' in page
+
+
+@pytest.mark.parametrize("pipeline", ["default", "pearl"])
+def test_reviewer_selects_source_when_comparing_pipelines(monkeypatch, pipeline):
+    from workbench.db import Batch, Page, ExtractionRun, FieldCandidate, SessionLocal
+    from workbench.services import create_export, review_run_id_for
+    from workbench.web import app
+
+    monkeypatch.setenv("PORTKEY_API_KEY", "test-secret")
+    monkeypatch.setenv("PORTKEY_MODEL", "@primary/vision")
+    monkeypatch.setenv("PORTKEY_COMPARISON_MODEL", "@alternative/other")
+    with TestClient(app) as client:
+        sign_in_new_user(client)
+        batch_id, page_id = _batch(SessionLocal, Batch, Page)
+        url = f"/batches/{batch_id}"
+        assert 'name="compare_pipelines"' in client.get(url).text
+        response = client.post(f"{url}/runs", data={
+            "pipeline": pipeline, "compare_pipelines": "true", "model_choice": "both",
+        }, follow_redirects=False)
+        assert response.status_code == 303
+        with SessionLocal() as session:
+            runs = session.scalars(select(ExtractionRun).where(
+                ExtractionRun.batch_id == batch_id).order_by(ExtractionRun.id)).all()
+            source = runs[0]
+            assert source.model == pipelines.compose(pipeline, "@primary/vision")
+            assert len({run.model for run in runs}) == 4
+            assert [run.config["comparison_only"] for run in runs] == [False, True, True, True]
+
+            def add_draft(session, run, surname):
+                session.add(FieldCandidate(
+                    run_id=run.id, page_id=page_id, line_number=1, field_name="Surname",
+                    raw_value=surname, normalized_value=surname, model_confidence="low",
+                    source_pass="pearl_two_pass" if run.config["pipeline"] == "pearl" else "portkey_full_page",
+                    row_legibility="partial",
+                ))
+
+            for run in runs:
+                run.status = "completed"
+            source.status = "failed"
+            add_draft(session, runs[-1], "OtherDraft")
+            session.commit()
+            assert review_run_id_for(session, batch_id) is None
+            page = client.get(url).text
+            assert f'/runs/{source.id}/resume' in page
+            assert 'name="compare_pipelines"' in page
+            source.status = "completed"
+            add_draft(session, source, "ChosenDraft")
+            session.commit()
+            source_id = source.id
+            assert review_run_id_for(session, batch_id) == source_id
+        claim = client.post("/review/claim", data={"batch_id": batch_id, "tab_id": "review-tab"})
+        assert "ChosenDraft" in claim.text and "OtherDraft" not in claim.text
+        comparison = client.get(f"{url}/models").text
+        assert f"Review and export use run #{source_id}" in comparison
+        assert "OtherDraft" in comparison
+        with SessionLocal() as session:
+            batch = session.get(Batch, batch_id)
+            assert batch.review_run_id == source_id
+            assert create_export(session, batch).summary["extraction_run_id"] == source_id
+
+        # An unchecked comparison box on a rerun queues only the newly chosen
+        # method. A shared review already in progress must stay pinned.
+        other = "pearl" if pipeline == "default" else "default"
+        rerun = client.post(f"{url}/runs", data={"pipeline": other})
+        assert rerun.status_code == 200
+        assert 'class="rerun-panel" hidden' in rerun.text
+        with SessionLocal() as session:
+            queued = session.scalars(select(ExtractionRun).where(
+                ExtractionRun.batch_id == batch_id, ExtractionRun.status == "queued")).all()
+            assert [run.model for run in queued] == [pipelines.compose(other, "@primary/vision")]
+            queued[0].status = "completed"
+            add_draft(session, queued[0], "NewDraft")
+            session.commit()
+            assert review_run_id_for(session, batch_id) == source_id
