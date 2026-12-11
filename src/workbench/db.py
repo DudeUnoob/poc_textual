@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Generator
+from typing import Generator, Iterator
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, create_engine, event
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text,
+                        create_engine, event)
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 from .config import DATABASE_URL, ensure_directories
 
@@ -26,6 +29,14 @@ class Batch(Base):
     ground_truth_sheet: Mapped[str | None] = mapped_column(String(200), nullable=True)
     ground_truth_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # Who uploaded the batch (NULL for batches created before uploads were recorded).
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    # The extraction run being reviewed. Set at the first claim (or backfilled) and only
+    # changed by an explicit switch, so a newer run never silently replaces the queue.
+    review_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("extraction_runs.id", use_alter=True, name="fk_batches_review_run_id"), nullable=True)
+    # Page number/type are locked once review_run_id is set; an admin unlock (audited) lifts it.
+    manifest_unlocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     pages: Mapped[list["Page"]] = relationship(back_populates="batch", cascade="all, delete-orphan")
 
 
@@ -80,8 +91,14 @@ class FieldCandidate(Base):
     auto_accepted: Mapped[bool] = mapped_column(Boolean, default=False)
     qc_sampled: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # Optimistic version: every review decision bumps it by one (workspace.save_row), and
+    # SQLAlchemy adds "WHERE version = <loaded>" to each UPDATE, raising StaleDataError
+    # when another writer got there first.
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     page: Mapped[Page] = relationship(back_populates="candidates")
     decisions: Mapped[list["ReviewDecision"]] = relationship(back_populates="candidate", cascade="all, delete-orphan")
+
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
 class ReviewDecision(Base):
@@ -94,7 +111,16 @@ class ReviewDecision(Base):
     value: Mapped[str | None] = mapped_column(Text, nullable=True)
     rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # The candidate version the reviewer's form was rendered from; previous_value is the
+    # current value at that version. Final values are ordered by this, never by created_at.
+    based_on_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Random id per rendered form, so a resubmitted save is recognized and not re-applied.
+    submission_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     candidate: Mapped[FieldCandidate] = relationship(back_populates="decisions")
+
+    __table_args__ = (
+        Index("uq_review_decisions_candidate_submission", "candidate_id", "submission_id", unique=True),
+    )
 
 
 class CalibrationBand(Base):
@@ -112,6 +138,61 @@ class CalibrationBand(Base):
         return self.correct / self.total if self.total else 0.0
 
 
+class User(Base):
+    """A reviewer account. Passwords are stored only as scrypt hashes."""
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(300))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Bumped on password change or disable so existing session cookies stop working.
+    session_version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    role: Mapped[str] = mapped_column(String(20), default="reviewer", server_default="reviewer")
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+
+class ReviewLease(Base):
+    """A short reservation of one census row for one browser tab.
+
+    Leases are never cleaned up: an expired lease is ignored everywhere and the next
+    claim of that row overwrites it.
+    """
+    __tablename__ = "review_leases"
+    run_id: Mapped[int] = mapped_column(ForeignKey("extraction_runs.id"), primary_key=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id"), primary_key=True)
+    line_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    tab_id: Mapped[str] = mapped_column(String(64))
+    token: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class BatchMember(Base):
+    """A person's link to a batch: created by uploading it or by saving a decision in it."""
+    __tablename__ = "batch_members"
+    batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    uploaded: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    rows_reviewed: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # distinct rows
+    last_page_id: Mapped[int | None] = mapped_column(ForeignKey("pages.id"), nullable=True)
+    last_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_active_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AuditEvent(Base):
+    """Append-only record of admin actions, manifest unlocks and conflict outcomes."""
+    __tablename__ = "audit_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    action: Mapped[str] = mapped_column(String(60), index=True)
+    target: Mapped[str] = mapped_column(String(200))
+    before: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    after: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
 class Export(Base):
     __tablename__ = "exports"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -121,24 +202,70 @@ class Export(Base):
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
+    __table_args__ = (Index("uq_exports_batch_version", "batch_id", "version", unique=True),)
+
+
+# Execution option set by write_tx(); the engine's "begin" hook turns it into BEGIN IMMEDIATE.
+WRITE_TX_OPTION = "workbench_write_tx"
+
+
+def _sqlite_connect(dbapi_connection, _record) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.execute("PRAGMA busy_timeout=5000")
+    cursor.close()
+
+
+def _sqlite_begin(conn) -> None:
+    # Ordinary sessions keep pysqlite's own transaction handling (BEGIN right before the
+    # first write), so a read-then-write never fails on a stale WAL snapshot. Sessions
+    # opened through write_tx() take the write lock up front, so their reads and writes
+    # form one serialized unit (two tabs can't both claim the same row).
+    if conn.get_execution_options().get(WRITE_TX_OPTION):
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def install_sqlite_hooks(target: Engine) -> None:
+    """WAL, foreign keys, a 5 s busy timeout, and BEGIN IMMEDIATE for write_tx()."""
+    if not target.url.get_backend_name() == "sqlite":
+        return
+    if not event.contains(target, "connect", _sqlite_connect):
+        event.listen(target, "connect", _sqlite_connect)
+    if not event.contains(target, "begin", _sqlite_begin):
+        event.listen(target, "begin", _sqlite_begin)
+
 
 ensure_directories()
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
-
-if DATABASE_URL.startswith("sqlite"):
-    @event.listens_for(engine, "connect")
-    def _sqlite_settings(dbapi_connection, _):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
+install_sqlite_hooks(engine)
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
+@contextmanager
+def write_tx(session: Session) -> Iterator[Session]:
+    """Run a block as one write transaction holding the database write lock from the start.
+
+    Commits on success and rolls back on any error. The session must not already be in
+    a transaction, otherwise the lock would be taken too late to protect earlier reads.
+    """
+    if session.in_transaction():
+        raise RuntimeError("write_tx() needs a session with no open transaction; commit or roll back first.")
+    session.connection(execution_options={WRITE_TX_OPTION: True})
+    try:
+        yield session
+        session.commit()
+    except BaseException:
+        session.rollback()
+        raise
+
+
 def init_db() -> None:
+    """Create missing tables and apply pending schema migrations (one runner at a time)."""
+    from .migrations import migrate
     ensure_directories()
-    Base.metadata.create_all(bind=engine)
+    migrate(engine)
 
 
 def session_scope() -> Generator:

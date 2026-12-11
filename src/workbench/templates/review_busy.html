@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Row busy · {{ batch.name }}{% endblock %}
+{% block content %}
+{% include "_review_live.html" %}
+{% set next_url = '/review/rows/next?batch_id=' ~ batch.id ~ ('&skip_page_id=' ~ page.id ~ '&skip_line=' ~ line_number if page else '') %}
+<section class="card busy-card" data-busy="{{ kind }}">
+{% if kind == 'held' %}
+  <span class="eyebrow">Page {{ page.page_number }} · Line {{ line_number }}</span>
+  <h1>{{ result.holder_email }} is reviewing this row.</h1>
+  <p class="muted">Their reservation lasts while they work and lapses about two minutes after they stop.</p>
+  <div class="actions-row">
+    <a class="button" href="{{ next_url }}">Go to next row</a>
+    <a class="button secondary" href="{{ row_url }}?view=1">View read-only</a>
+    <form method="post" action="/review/claim" data-claim-form>{{ csrf_field(request) }}
+      <input type="hidden" name="batch_id" value="{{ batch.id }}"><input type="hidden" name="tab_id" value="{{ tab_id }}">
+      <input type="hidden" name="page_id" value="{{ page.id }}"><input type="hidden" name="line" value="{{ line_number }}">
+      <button class="ghost">Retry</button></form>
+  </div>
+
+{% elif kind == 'own_tab' %}
+  <span class="eyebrow">Page {{ page.page_number }} · Line {{ line_number }}</span>
+  <h1>You have this row open in another tab. Continue here?</h1>
+  <p class="muted">Continuing moves your reservation to this tab; a save from the other tab will then be refused, so nothing is saved twice.</p>
+  <div class="actions-row">
+    <form method="post" action="/review/claim" data-claim-form>{{ csrf_field(request) }}
+      <input type="hidden" name="batch_id" value="{{ batch.id }}"><input type="hidden" name="tab_id" value="{{ tab_id }}">
+      <input type="hidden" name="page_id" value="{{ page.id }}"><input type="hidden" name="line" value="{{ line_number }}">
+      <input type="hidden" name="takeover" value="1">
+      <button>Continue here</button></form>
+    <a class="button secondary" href="{{ next_url }}">Go to next row</a>
+  </div>
+
+{% elif kind == 'all_reserved' %}
+  <span class="eyebrow">{{ batch.name }}</span>
+  <h1>All remaining rows are reserved by others.</h1>
+  <p class="muted"><strong data-live="rows_left">{{ result.rows_left }}</strong> rows left, each open in someone's tab right now ({{ result.reserved_by|join(', ') }}). Rows come back if a reviewer stops for about two minutes.</p>
+  <div class="actions-row">
+    <form method="post" action="/review/claim" data-claim-form>{{ csrf_field(request) }}
+      <input type="hidden" name="batch_id" value="{{ batch.id }}"><input type="hidden" name="tab_id" value="{{ tab_id }}">
+      <button>Try again</button></form>
+    <a class="button secondary" href="/batches/{{ batch.id }}">Back to {{ batch.name }}</a>
+  </div>
+
+{% elif kind == 'save_held' %}
+  <span class="eyebrow">Page {{ page.page_number }} · Line {{ line_number }} · not saved</span>
+  <h1>{{ result.holder_email }} is reviewing this row.</h1>
+  <p class="muted">Your values were not saved and are kept below. Retry once they finish (or after their reservation lapses), or move on.</p>
+  {% include "_kept_values.html" %}
+
+{% else %}{# moved #}
+  <span class="eyebrow">Page {{ page.page_number }} · Line {{ line_number }} · not saved</span>
+  <h1>Review moved to run #{{ result.to_run_id }}.</h1>
+  <p class="muted">Someone switched this batch to a newer extraction while you had this row open. Your values were not saved; they are listed here so you can re-enter them on the new run.</p>
+  <table class="kept-values"><thead><tr><th>Field</th><th>Your value</th></tr></thead><tbody>
+  {% for f in fields %}<tr><td>{{ f.field_name }}</td><td>{% if f.resolution == 'value' %}{{ f.value }}{% else %}{{ f.resolution }}{% endif %}</td></tr>{% endfor %}
+  </tbody></table>
+  <div class="actions-row">
+    <a class="button" href="/review/rows/next?batch_id={{ batch.id }}">Review the next row on run #{{ result.to_run_id }}</a>
+    <a class="button secondary" href="/batches/{{ batch.id }}">Back to {{ batch.name }}</a>
+  </div>
+{% endif %}
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/workspace.js" defer></script>{% endblock %}

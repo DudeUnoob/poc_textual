@@ -1,0 +1,12 @@
+# Override for the single-instance AWS deployment (needs compose >= 2.24.4).
+# Used as: docker compose -f docker-compose.yml -f docker-compose.aws.yml up -d
+services:
+  web:
+    # Replace (not merge with) the base 127.0.0.1-only port mapping.
+    ports: !override
+      - "80:8000"
+    env_file: .env
+    restart: unless-stopped
+  worker:
+    env_file: .env
+    restart: unless-stopped

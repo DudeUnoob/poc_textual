@@ -11,8 +11,9 @@ from sqlalchemy.orm import joinedload
 from extract import DEFAULT_MODEL, extract_with_review_data
 from provider_config import require_credentials
 
-from .config import RUNS_DIR
-from .db import ExtractionRun, FieldCandidate, Page, SessionLocal, init_db
+from .config import RUNS_DIR, ensure_directories
+from .db import ExtractionRun, FieldCandidate, Page, SessionLocal, engine
+from .migrations import wait_for_head
 from .progress import classify_failure, progress_data, update_progress
 from .services import persist_extraction
 
@@ -186,7 +187,9 @@ def process_next_run() -> bool:
 
 
 def main() -> None:
-    init_db()
+    ensure_directories()
+    # The web app applies schema migrations under a write lock; the worker only waits.
+    wait_for_head(engine)
     recovered = recover_interrupted_runs()
     print(f"Census review worker started (recovered {recovered} interrupted run(s))")
     while True:

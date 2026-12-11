@@ -1,49 +1,30 @@
-const form = document.querySelector("[data-review-form]");
+// Keyboard flow for the row review form: Enter moves to the next value,
+// Ctrl/Cmd+Enter saves the row. workspace.js calls initReviewKeys() again after it
+// swaps in a freshly claimed row form.
+let reviewForm = null;
 
-if (form) {
-  const reviewer = form.querySelector("[data-reviewer]");
-  const values = [...form.querySelectorAll("[data-review-value]")];
-  const value = values[0];
-  const storageKey = "census-workbench-reviewer";
-  const savedReviewer = localStorage.getItem(storageKey);
-
-  if (savedReviewer) reviewer.value = savedReviewer;
-  (savedReviewer && value ? value : reviewer).focus();
-
-  form.addEventListener("submit", () => {
-    if (reviewer.value.trim()) localStorage.setItem(storageKey, reviewer.value.trim());
-  });
-
-  reviewer.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      if (value) value.focus();
-    }
-  });
-
+function initReviewKeys() {
+  reviewForm = document.querySelector("[data-review-form][data-row-review]");
+  if (!reviewForm || reviewForm.dataset.keysReady) return;
+  reviewForm.dataset.keysReady = "1";
+  const values = [...reviewForm.querySelectorAll("[data-review-value]")];
+  if (values[0]) values[0].focus();
   values.forEach((input, index) => input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       const next = values[index + 1];
       if (next) next.focus();
-      else form.querySelector("[data-save-row], [data-shortcut=enter]")?.focus();
+      else reviewForm.querySelector("[data-save-row]")?.focus();
     }
   }));
-
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && form.matches("[data-row-review]")) {
-      event.preventDefault();
-      form.requestSubmit();
-      return;
-    }
-    const isTyping = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
-    if (isTyping || event.metaKey || event.ctrlKey || event.altKey) return;
-    const key = event.key.toLowerCase();
-    const shortcut = key === "enter" ? "enter" : key;
-    const button = form.querySelector(`[data-shortcut="${shortcut}"]`);
-    if (button) {
-      event.preventDefault();
-      button.click();
-    }
-  });
 }
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && reviewForm && document.contains(reviewForm)) {
+    event.preventDefault();
+    reviewForm.requestSubmit();
+  }
+});
+
+window.initReviewKeys = initReviewKeys;
+initReviewKeys();

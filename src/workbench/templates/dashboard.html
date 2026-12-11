@@ -1,10 +1,66 @@
 {% extends "base.html" %}
+{% set status_labels = {'extracting': ('Extracting', 'grey'), 'in_review': ('In review', 'amber'), 'reviewed': ('Reviewed', 'green'), 'not_started': ('Not started', 'grey')} %}
 {% block content %}
-<section class="hero"><span class="eyebrow">1950 census pilot</span><h1>Turn scan batches into review-ready records.</h1><p>Import pages, watch extraction progress, and resolve only the fields that need human judgment.</p></section>
-{% if batches %}<section class="workspace-section"><div class="section-heading"><div><h2>Your batches</h2><p class="muted">Open a batch to continue from its exact saved state.</p></div></div>
-<div class="cards batch-grid">{% for batch in batches %}{% set summary = summaries[batch.id] %}<a class="card batch-card" href="/batches/{{ batch.id }}"><div class="batch-card-head"><strong>{{ batch.name }}</strong>{% if summary.run_status %}<span class="status-dot status-{{ summary.run_status }}">{{ summary.run_status }}</span>{% endif %}</div><span>{{ batch.county }}, {{ batch.state }} · ED {{ batch.enumeration_district }}</span><div class="batch-stats"><span><strong>{{ summary.pages }}</strong> census pages</span><span><strong>{{ counts[batch.id] }}</strong> rows to review</span></div><span class="next-step">{{ summary.next_step }} <b aria-hidden="true">→</b></span></a>{% endfor %}</div></section>{% endif %}
-<details class="card import-panel" {% if not batches %}open{% endif %}><summary><span><strong>{% if batches %}Import another batch{% else %}Import your first scan batch{% endif %}</strong><small>Select a local folder of authorized census images.</small></span></summary><div class="import-body"><p class="muted">Filename order is only a hint. You will confirm page numbers and identify covers before extraction starts.</p>
+<div data-workspace-stream="/stream" data-me="{{ request.state.user.email }}" hidden></div>
+<section class="hero">
+  <span class="eyebrow">{% if resume %}Welcome back{% else %}1950 census pilot{% endif %}</span>
+  <h1>{% if resume %}Pick up where you left off.{% else %}Turn scan batches into review-ready records.{% endif %}</h1>
+  {% if not resume %}<p>Import pages, watch extraction progress, and resolve only the fields that need human judgment.</p>{% endif %}
+  <span class="live-status" data-live-status hidden>Live</span>
+</section>
+
+{% if resume %}
+<div class="card resume-card" data-batch-id="{{ resume.batch_id }}">
+  <div>
+    <span class="eyebrow">Continue</span>
+    <h2>{{ resume.name }}{% if resume_page %} · page {{ resume_page }}, line {{ resume.last_line }}{% endif %}</h2>
+    <p class="muted">{% if resume.last_active %}You stopped {{ resume.last_active|ago }} · {% endif %}<span data-live="rows_left">{{ resume.rows_left }}</span> rows left of <span data-live="rows_total">{{ resume.rows_total }}</span>
+      · <span class="presence" data-live="others">{% if resume.others %}{{ resume.others|join(', ') }} {{ 'is' if resume.others|length == 1 else 'are' }} reviewing here now{% endif %}</span></p>
+    <div class="bar"><i data-live="bar" style="width:{{ (100 * resume.rows_done / resume.rows_total)|round|int if resume.rows_total else 0 }}%"></i></div>
+  </div>
+  <a class="button" href="{{ resume.continue_url }}">Continue reviewing →</a>
+</div>
+{% endif %}
+
+{% if has_batches %}
+<section class="workspace-section">
+  <nav class="tabs" aria-label="Batches">
+    <a href="/?tab=mine" class="{{ 'on' if tab == 'mine' else '' }}" {% if tab == 'mine' %}aria-current="page"{% endif %}>My batches <small>{{ mine|length }}</small></a>
+    <a href="/?tab=all" class="{{ 'on' if tab == 'all' else '' }}" {% if tab == 'all' %}aria-current="page"{% endif %}>All batches <small>{{ summaries|length }}</small></a>
+  </nav>
+  {% if not shown %}
+  <p class="muted">You haven't uploaded or reviewed a batch yet. <a href="/?tab=all">See all batches</a> to help with one.</p>
+  {% endif %}
+  <div class="batch-grid-a">
+    {% for b in shown %}{% set label = status_labels[b.status] %}
+    <div class="card bcard" data-batch-id="{{ b.batch_id }}">
+      <div class="head"><a class="bcard-name" href="/batches/{{ b.batch_id }}">{{ b.name }}</a><span class="ws-pill {{ label[1] }}" data-live="status">{{ label[0] }}</span></div>
+      <span class="muted">{{ b.county }} · ED {{ b.enumeration_district }} ·
+        {% if b.uploaded_by_me %}Uploaded by you{% elif b.uploader_email %}Uploaded by {{ b.uploader_email }}{% else %}Uploader not recorded{% endif %}{% if b.my_rows_reviewed %} · you reviewed {{ b.my_rows_reviewed }} row{{ '' if b.my_rows_reviewed == 1 else 's' }}{% endif %}</span>
+      <span class="changed-note" data-live="changed"{% if not b.changed_fields %} hidden{% endif %}>{% if b.changed_fields %}Changed by {{ b.changed_by|join(', ') }} · {{ b.changed_fields }} field{{ '' if b.changed_fields == 1 else 's' }}{% endif %}</span>
+      {% if b.status == 'extracting' and b.run %}
+      <div class="bar"><i data-live="bar" style="width:{{ (100 * b.run.completed_pages / b.run.total_pages)|round|int if b.run.total_pages else 0 }}%"></i></div>
+      <div class="stats" data-live="stats">Page <b>{{ b.run.completed_pages }}</b> of {{ b.run.total_pages }}</div>
+      {% else %}
+      <div class="bar"><i data-live="bar" style="width:{{ (100 * b.rows_done / b.rows_total)|round|int if b.rows_total else 0 }}%"></i></div>
+      <div class="stats" data-live="stats"><span><b>{{ b.rows_done }}</b>/{{ b.rows_total }} rows done</span><span><b>{{ b.rows_left }}</b> left</span><span><b>{{ b.deferred }}</b> deferred</span></div>
+      {% endif %}
+      <div class="foot">
+        <div class="people" data-live="people">{% for email in b.present %}<span class="av" title="{{ email }}">{{ email|initials }}</span>{% endfor %}</div>
+        <span class="hint muted" data-live="hint">{{ b.hint }}</span>
+        {% if b.status == 'in_review' %}<a class="button secondary-a" href="{{ b.continue_url }}">Continue →</a>
+        {% elif b.status == 'extracting' %}<a class="button secondary-a" href="/batches/{{ b.batch_id }}">Watch →</a>
+        {% else %}<a class="button secondary-a" href="/batches/{{ b.batch_id }}">Open →</a>{% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<details class="card import-panel" {% if not has_batches %}open{% endif %}><summary><span><strong>{% if has_batches %}Import another batch{% else %}Import your first scan batch{% endif %}</strong><small>Select a local folder of authorized census images.</small></span></summary><div class="import-body"><p class="muted">Filename order is only a hint. You will confirm page numbers and identify covers before extraction starts.</p>
   <form method="post" action="/batches" enctype="multipart/form-data" class="form-grid">
+    {{ csrf_field(request) }}
     <label>Batch name<input name="name" required placeholder="Bastrop ED 11-1"></label>
     <label>County<input name="county" required value="Bastrop"></label>
     <label>State<input name="state" required value="Texas"></label>
@@ -18,3 +74,4 @@
   </div>
 </details>
 {% endblock %}
+{% block scripts %}<script src="/static/workspace.js" defer></script>{% endblock %}
