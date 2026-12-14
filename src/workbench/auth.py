@@ -25,7 +25,7 @@ from .db import User
 COOKIE_NAME = "census_session"
 SESSION_SECONDS = 12 * 60 * 60
 MIN_PASSWORD_LENGTH = 12
-PUBLIC_PATHS = {"/login", "/healthz", "/favicon.ico"}
+PUBLIC_PATHS = {"/login", "/signup", "/signup/complete", "/healthz", "/favicon.ico"}
 PUBLIC_PREFIXES = ("/static/",)
 
 _SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}

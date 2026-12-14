@@ -11,7 +11,7 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
@@ -23,7 +23,7 @@ import pipelines
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
-from . import admin, auth, csrf, workspace
+from . import admin, auth, csrf, signup, workspace
 from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db
 from .progress import now_iso, progress_data, run_snapshot, update_progress
 from .schema import get_schema
@@ -144,7 +144,8 @@ def _set_session_cookie(response: Response, user: User) -> None:
 
 @app.get("/login")
 def login_page(request: Request, next: str = "/", error: str | None = None):
-    return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": error})
+    return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": error,
+                                                              "signup_open": signup.configuration_problem() is None})
 
 
 @app.post("/login")
@@ -155,9 +156,78 @@ async def login(request: Request, email: str = Form(...), password: str = Form(.
         message = ("Too many failed attempts. Wait 15 minutes and try again."
                    if auth.throttled(auth.normalize_email(email)) else "Email or password is incorrect.")
         await asyncio.sleep(0.5)
-        return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": message, "email": email}, status_code=401)
+        return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": message, "email": email,
+                                                                  "signup_open": signup.configuration_problem() is None}, status_code=401)
     target = "/account/password" if user.must_change_password else auth.safe_next(next)
     response = RedirectResponse(target, status_code=303)
+    _set_session_cookie(response, user)
+    return response
+
+
+# Self sign-up and password reset by emailed link (UT Austin addresses only; see signup.py).
+# Pages that carry a link token are not cached and don't send it on as a Referer.
+LINK_PAGE_HEADERS = {**NO_STORE, "Referrer-Policy": "no-referrer"}
+
+
+def _signup_page(request: Request, status_code: int = 200, **context):
+    context = {"reset": False, "error": None, "sent": False, "email": "",
+               "domains": signup.domains_text(), "problem": signup.configuration_problem(), **context}
+    return TEMPLATES.TemplateResponse(request, "signup.html", context, status_code=status_code, headers=NO_STORE)
+
+
+@app.get("/signup")
+def signup_page(request: Request, reset: int = 0):
+    return _signup_page(request, reset=bool(reset))
+
+
+@app.post("/signup")
+def request_signup_link(request: Request, background: BackgroundTasks, email: str = Form(...),
+                        reset: int = Form(0)):
+    problem = signup.configuration_problem()
+    if problem:
+        return _signup_page(request, 503, reset=bool(reset), email=email)
+    try:
+        with SessionLocal() as session:
+            link = signup.request_link(session, email)
+    except signup.SignupError as exc:
+        status = 429 if isinstance(exc, signup.SignupThrottled) else 400
+        return _signup_page(request, status, reset=bool(reset), email=email, error=str(exc))
+    if link is not None:
+        # Sent after the response so its timing doesn't reveal whether an account exists.
+        background.add_task(signup.send_link, link, signup.link_url(link, str(request.base_url)))
+    return _signup_page(request, reset=bool(reset), email=signup.check_email(email), sent=True)
+
+
+def _complete_page(request: Request, token: str, status_code: int = 200, **context):
+    target, error = None, context.pop("error", None)
+    with SessionLocal() as session:
+        try:
+            target = signup.read_token(session, token)
+        except signup.SignupError as exc:
+            error, status_code = str(exc), 400
+    return TEMPLATES.TemplateResponse(
+        request, "signup_complete.html",
+        {"token": token, "target": target, "error": error, "expired": target is None, **context},
+        status_code=status_code, headers=LINK_PAGE_HEADERS)
+
+
+@app.get("/signup/complete")
+def signup_complete_page(request: Request, token: str = ""):
+    # Only shows the form: mail scanners that open links must not spend them.
+    return _complete_page(request, token)
+
+
+@app.post("/signup/complete")
+def signup_complete(request: Request, token: str = Form(""), new: str = Form(...), confirm: str = Form(...)):
+    if new != confirm:
+        return _complete_page(request, token, 400, error="The passwords don't match.")
+    try:
+        auth.validate_new_password(new)
+        with SessionLocal() as session:
+            user = signup.complete(session, token, new)
+    except ValueError as exc:  # SignupError included
+        return _complete_page(request, token, 400, error=str(exc))
+    response = RedirectResponse("/", status_code=303, headers=LINK_PAGE_HEADERS)
     _set_session_cookie(response, user)
     return response
 

@@ -106,6 +106,11 @@ and security groups allow inbound traffic from the ALB SG only. Private subnets
 plus NAT and interface endpoints add about $60-70/mo; use them only if UT ISO
 requires private tasks.
 
+> Pilot (infra/mvp, Dec 2026): the EC2 deployment keeps the app's own accounts and
+> adds self sign-up restricted to UT domains with emailed verification links sent via
+> SES (`src/workbench/signup.py`, `infra/mvp/README.md`). If this plan moves to
+> Cognito, the equivalent is self sign-up on + a pre-sign-up domain check.
+
 **D-AUTH (revised by D20): email + password through Cognito, checked at the ALB,
 with app authorization behind it.** A Cognito user pool holds the accounts.
 Self sign-up is disabled, so an admin creates each user (`AdminCreateUser`), and

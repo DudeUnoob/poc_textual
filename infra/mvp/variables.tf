@@ -43,3 +43,15 @@ variable "alert_email" {
   default     = ""
   description = "Budget alert recipient. Budget is created only if non-empty."
 }
+
+variable "mail_from" {
+  description = "Address sign-up and password-reset emails come from (an SES email identity, e.g. a UT shared mailbox). Empty: links go to the web container log instead."
+  type        = string
+  default     = ""
+}
+
+variable "signup_domains" {
+  description = "Email domains allowed to create accounts (exact match, no subdomains)."
+  type        = list(string)
+  default     = ["utexas.edu", "eid.utexas.edu", "my.utexas.edu"]
+}

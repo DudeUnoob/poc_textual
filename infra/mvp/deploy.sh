@@ -38,5 +38,5 @@ if [ "${1:-}" = "exec" ]; then
   run_remote "cd /opt/census && $DC exec -T web $2"
 else
   BRANCH="${1:-mvp-aws-deploy}"
-  run_remote "set -e; cd /opt/census && git fetch origin && git checkout '$BRANCH' && git pull --ff-only && systemctl restart census.service && $DC ps"
+  run_remote "set -e; cd /opt/census && git fetch origin && git checkout '$BRANCH' && git pull --ff-only && install -m 700 infra/mvp/refresh-env.sh /opt/census/refresh-env.sh && systemctl restart census.service && $DC ps"
 fi

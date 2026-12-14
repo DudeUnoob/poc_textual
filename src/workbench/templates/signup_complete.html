@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Choose a password · Census Review Workbench{% endblock %}
+{% block content %}
+<section class="card auth-card">
+  {% if expired %}
+  <h1>Link no longer valid</h1>
+  <p class="error" role="alert">{{ error }}</p>
+  <p><a class="button" href="/signup">Request a new link</a></p>
+  {% else %}
+  <h1>{{ "Choose a new password" if target.existing else "Finish creating your account" }}</h1>
+  <p class="muted">Signing in as <strong>{{ target.email }}</strong>.
+    {% if target.existing %}Other browsers signed in as you will be signed out.{% endif %}</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="/signup/complete" class="auth-form">
+    {{ csrf_field(request) }}
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="email" name="email" value="{{ target.email }}" autocomplete="username" hidden readonly>
+    <label>Password (at least 12 characters)<input type="password" name="new" autocomplete="new-password" minlength="12" required autofocus></label>
+    <label>Confirm password<input type="password" name="confirm" autocomplete="new-password" minlength="12" required></label>
+    <button type="submit">{{ "Save password and sign in" if target.existing else "Create account" }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -32,6 +32,9 @@ terraform plan  -var 'portkey_model=@catalog/model' -var 'portkey_comparison_mod
 terraform apply -var 'portkey_model=@catalog/model' -var 'portkey_comparison_model=@catalog/model2'
 ```
 
+Add `-var mail_from=census-workbench@utexas.edu` (any mailbox you can read) so
+sign-up emails go out through Amazon SES; see "Sign-up email" below.
+
 Optional: `-var alert_email=you@x.edu` creates a monthly budget (`budget_usd`, default 50).
 First boot takes a few minutes (docker install and image build). If the SSM
 parameters did not exist yet, run `./deploy.sh` afterwards. The app URL is
@@ -39,11 +42,46 @@ parameters did not exist yet, run `./deploy.sh` afterwards. The app URL is
 
 ## 3. First admin
 
+The first admin still comes from the command line (self sign-up only makes reviewers):
+
 ```bash
 ./deploy.sh exec 'python -m workbench.users add you@x.edu'
 ```
 
 It prints a temporary password.
+
+## Sign-up email
+
+Analysts create their own accounts at `<app_url>/signup` (link on the sign-in page).
+Only `@utexas.edu`, `@eid.utexas.edu` and `@my.utexas.edu` addresses are accepted
+(`-var 'signup_domains=[...]'` to change). The app emails a one-time link (valid one
+hour); the account exists only after the mailbox owner follows it and picks a password.
+New accounts are reviewers; promote admins on `/admin/users`. The same page resets a
+forgotten password. Disabled accounts can't sign up again.
+
+Mail goes through SES with the instance role (`ses:SendEmail` only, only from
+`mail_from`). To make it deliver:
+
+1. `terraform apply -var mail_from=...` creates the SES identity; SES emails that
+   address a verification link. Click it (`aws sesv2 get-email-identity
+   --email-identity <addr>` should show `VerifiedForSendingStatus: true`).
+2. **SES sandbox.** A new account can only send to verified addresses. Before the
+   pilot, request production access (SES console → Account dashboard → Request
+   production access; transactional, low volume), which AWS usually answers within a
+   day. Until then, verify each pilot analyst instead:
+   `aws sesv2 create-email-identity --email-identity analyst@utexas.edu` (they click the link).
+3. `./deploy.sh` to restart with the new settings.
+
+Without `mail_from`, links are written to the web log (`docker compose ... logs web |
+grep sign-up`) so an admin can pass one on by hand. Settings live in SSM under
+`/census/config/`; `refresh-env.sh` (in this folder) rebuilds `.env` from them at
+every start, and `deploy.sh` reinstalls it.
+
+### Upgrading an instance created before sign-up existed
+
+Run `terraform apply` (with the same `-var`s as before) **before** `./deploy.sh`: the
+new `refresh-env.sh` reads `/census/config/*`, which apply creates. Apply does not
+restart the instance (`user_data` changes are ignored on purpose).
 
 ## Deploy updates
 

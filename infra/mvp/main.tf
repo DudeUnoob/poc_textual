@@ -95,13 +95,11 @@ resource "aws_instance" "app" {
   vpc_security_group_ids = [aws_security_group.app.id]
   iam_instance_profile   = aws_iam_instance_profile.ec2.name
 
+  # Settings live in SSM (/census/config/*), not here, so changing them never
+  # touches the instance: refresh-env.sh reads them at every service start.
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
-    region                   = var.region
-    repo_url                 = var.repo_url
-    repo_branch              = var.repo_branch
-    portkey_model            = var.portkey_model
-    portkey_comparison_model = var.portkey_comparison_model
-    portkey_base_url         = var.portkey_base_url
+    repo_url    = var.repo_url
+    repo_branch = var.repo_branch
   })
   user_data_replace_on_change = false
 
@@ -130,7 +128,9 @@ resource "aws_instance" "app" {
 
   lifecycle {
     # Do not replace the instance (and its data) when a new AL2023 AMI ships.
-    ignore_changes = [ami]
+    # user_data only runs at first boot, so a newer template would change nothing
+    # on this instance but would still stop and start it; deploy.sh carries changes.
+    ignore_changes = [ami, user_data]
   }
 }
 
@@ -262,4 +262,56 @@ resource "aws_budgets_budget" "monthly" {
     notification_type          = "FORECASTED"
     subscriber_email_addresses = [var.alert_email]
   }
+}
+
+# ---------- App settings (non-secret) ----------
+# refresh-env.sh turns these into .env at every service start; change one, then
+# run ./deploy.sh to restart. CloudFront's URL is here (not in user_data) because
+# the instance can't depend on the distribution: the distribution's origin is its EIP.
+locals {
+  app_config = merge({
+    portkey_model            = var.portkey_model
+    portkey_comparison_model = var.portkey_comparison_model
+    portkey_base_url         = var.portkey_base_url
+    public_url               = "https://${aws_cloudfront_distribution.app.domain_name}"
+    signup_domains           = join(",", var.signup_domains)
+  }, var.mail_from == "" ? {} : { mail_from = var.mail_from })
+}
+
+resource "aws_ssm_parameter" "config" {
+  for_each = local.app_config
+  name     = "/census/config/${each.key}"
+  type     = "String"
+  value    = each.value
+}
+
+# ---------- Sign-up email (Amazon SES) ----------
+# Sign-up and password-reset links are sent from var.mail_from through SES with the
+# instance role. Creating the identity makes SES email a verification link to that
+# address; nothing is sent until someone clicks it. A new SES account is in the
+# sandbox: it can only send to verified addresses until production access is
+# granted (see README, "Sign-up email").
+resource "aws_sesv2_email_identity" "sender" {
+  count          = var.mail_from == "" ? 0 : 1
+  email_identity = var.mail_from
+}
+
+data "aws_iam_policy_document" "send_mail" {
+  count = var.mail_from == "" ? 0 : 1
+  statement {
+    actions   = ["ses:SendEmail"]
+    resources = [aws_sesv2_email_identity.sender[0].arn]
+    condition {
+      test     = "StringEquals"
+      variable = "ses:FromAddress"
+      values   = [var.mail_from]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "send_mail" {
+  count  = var.mail_from == "" ? 0 : 1
+  name   = "send-signup-mail"
+  role   = aws_iam_role.ec2.id
+  policy = data.aws_iam_policy_document.send_mail[0].json
 }

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ "Reset password" if reset else "Create an account" }} · Census Review Workbench{% endblock %}
+{% block content %}
+<section class="card auth-card">
+  <h1>{{ "Reset your password" if reset else "Create an account" }}</h1>
+  {% if problem %}
+  <p class="warn" role="status">{{ problem }}</p>
+  {% elif sent %}
+  <p class="ok" role="status">If <strong>{{ email }}</strong> can {{ "reset its password" if reset else "sign up" }},
+    a link is on its way. Open it within an hour to choose your password.</p>
+  <p class="muted">Nothing arrived after a few minutes? Check your spam folder, then
+    <a href="{{ '/signup?reset=1' if reset else '/signup' }}">try again</a>.</p>
+  {% else %}
+  <p class="muted">Enter your UT Austin email ({{ domains }}). We'll email you a link to
+    {{ "choose a new password" if reset else "choose a password and finish signing up" }}.</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="/signup" class="auth-form">
+    {{ csrf_field(request) }}
+    <input type="hidden" name="reset" value="{{ 1 if reset else 0 }}">
+    <label>UT Austin email<input type="email" name="email" value="{{ email or '' }}" autocomplete="username"
+      placeholder="eid@utexas.edu" required autofocus></label>
+    <button type="submit">Email me a link</button>
+  </form>
+  {% endif %}
+  <p class="muted"><a href="/login">Back to sign in</a></p>
+</section>
+{% endblock %}
