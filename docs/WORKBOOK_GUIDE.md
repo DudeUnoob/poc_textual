@@ -81,7 +81,7 @@ The 340 rows in Row review are model and line combinations, including unmatched 
 
 Select a header row and use Data then Filter if filter arrows are not already shown. Filter the model and year before reading a percentage. Filter the field next, then the confidence label or policy. Keep the checked count visible beside the rate.
 
-A long model ID beginning with @ identifies the Portkey route. The final part, claude-opus-5-5 or gpt-6-astra, is the model name. Do not compare two rows unless their field, year and tested scan scope are comparable.
+A long model ID beginning with @ identifies the Portkey route. The final part, such as gpt-6.3-astra, claude-opus-5-5 or gpt-6-astra, is the model name. Do not compare two rows unless their field, year and tested scan scope are comparable.
 
 ## How to inspect a single difference
 

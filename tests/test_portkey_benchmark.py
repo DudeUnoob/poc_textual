@@ -53,7 +53,7 @@ def test_portkey_request_uses_modern_openai_token_parameter(tmp_path,monkeypatch
         assert 'max_tokens' not in payload
         return {'choices':[{'finish_reason':'stop','message':{'content':'{"records":[{"values":{"Line Number":1,"Surname":"Jones"},"confidence":{"Surname":"high"}}]}'}}]},{}
     monkeypatch.setattr(portkey_extract,'request_json',fake)
-    result=portkey_extract.extract(path,1880,['Surname'],portkey_extract.COMPARISON_MODEL)
+    result=portkey_extract.extract(path,1880,['Surname'],'@cat/gpt-6.3-astra')
     assert result['raw_records'][0]['Surname']=='Jones'
 
 

@@ -214,6 +214,12 @@ def plan_models(models, pipeline=None):
     return ordered
 
 
+def model_family(model, fallback):
+    """Model family a slot is configured with, so either slot may hold GPT or Claude."""
+    name = model.split('/')[-1].lower()
+    return next((family for family in ('gpt', 'claude') if family in name), fallback)
+
+
 def configure():
     """One-time local setup. Never accept a key in command arguments or echo it."""
     using_secret_file = bool(os.environ.get('PORTKEY_API_KEY_FILE')) and not os.environ.get('PORTKEY_API_KEY')
@@ -225,8 +231,9 @@ def configure():
     os.environ['PORTKEY_API_KEY'] = key
     catalog, _ = request_json('/models')
     ids = [m['id'] for m in catalog.get('data', []) if isinstance(m.get('id'), str)]
-    families = {'PORTKEY_MODEL': ('claude', get_provider_config().portkey_model),
-                'PORTKEY_COMPARISON_MODEL': ('gpt', get_provider_config().comparison_model)}
+    config = get_provider_config()
+    families = {'PORTKEY_MODEL': (model_family(config.portkey_model, 'gpt'), config.portkey_model),
+                'PORTKEY_COMPARISON_MODEL': (model_family(config.comparison_model, 'claude'), config.comparison_model)}
     chosen = {}
     for variable, (family, configured) in families.items():
         choices = [m for m in ids if m.startswith('@') and family in m.split('/')[-1].lower()]

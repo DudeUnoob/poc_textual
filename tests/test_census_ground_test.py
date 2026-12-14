@@ -112,3 +112,21 @@ def test_setup_rebinds_models_to_teammates_catalog_without_copying_a_file_secret
     assert settings['PORTKEY_COMPARISON_MODEL'] == ids[1]
     assert 'PORTKEY_API_KEY' not in settings
     assert key_file.read_text() not in (tmp_path / '.env').read_text()
+
+
+@pytest.mark.parametrize('primary, comparison', [
+    ('@a/gpt-6.3-astra', '@b/claude-opus-5-5'),
+    ('@a/claude-opus-5-5', '@b/gpt-6-astra'),
+])
+def test_setup_accepts_either_family_in_either_slot(tmp_path, monkeypatch, primary, comparison):
+    from dotenv import dotenv_values
+    monkeypatch.setenv('PORTKEY_API_KEY', 'test-only-portkey-key')
+    monkeypatch.setenv('PORTKEY_MODEL', primary)
+    monkeypatch.setenv('PORTKEY_COMPARISON_MODEL', comparison)
+    monkeypatch.setattr(intake, 'ROOT', tmp_path)
+    ids = ['@teammate/' + primary.split('/')[-1], '@teammate/' + comparison.split('/')[-1]]
+    monkeypatch.setattr(intake, 'request_json', lambda endpoint: ({'data': [{'id': m} for m in ids]}, {}))
+    monkeypatch.setattr('builtins.input', lambda *a: pytest.fail('Unambiguous routes should require no model prompt'))
+    intake.configure()
+    settings = dotenv_values(tmp_path / '.env')
+    assert (settings['PORTKEY_MODEL'], settings['PORTKEY_COMPARISON_MODEL']) == tuple(ids)
