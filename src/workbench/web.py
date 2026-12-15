@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import mimetypes
 import time
@@ -26,11 +27,11 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from . import admin, auth, csrf, workspace
-from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db
+from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db, write_tx
 from .frontend import FRONTEND, NO_STORE, STATIC, pick, render, renderer
 from .progress import now_iso, progress_data, run_snapshot, update_progress
 from .schema import SCHEMAS, get_schema
-from .services import (ManifestLocked, batch_ready, create_export, import_files, lock_manifest,
+from .services import (ManifestLocked, batch_ready, can_delete_draft, delete_draft, manifest_order, create_export, import_files, lock_manifest,
                        manifest_locked, review_queue_count, review_run_id_for, unlock_manifest,
                        update_page_manifest)
 
@@ -471,7 +472,8 @@ def batch_detail(request: Request, batch_id: int, switched: int | None = None, e
                        if snap["newer_run_id"] else 0)
         settings = get_provider_config()
         return render(request, "batch", {
-            "batch": batch, "pages": sorted(batch.pages, key=lambda p: p.original_filename),
+            "batch": batch, "pages": sorted(batch.pages, key=manifest_order),
+            "delete_token": batch.created_at.isoformat() if can_delete_draft(session, batch, request.state.user) else None,
             "ready": ready, "reason": reason, "current_runs": current_runs,
             "pipelines": pipelines.PIPELINES, "preselected": pipelines.default_pipeline(),
             "models": {"primary": settings.portkey_model, "comparison": settings.comparison_model},
@@ -502,6 +504,49 @@ def switch_review_run(request: Request, batch_id: int, run_id: int = Form(...)):
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
     return RedirectResponse(f"/batches/{batch_id}?switched={left_behind}", status_code=303)
+
+
+@app.post("/batches/{batch_id}/delete")
+def remove_draft(request: Request, batch_id: int, created_at: str = Form(...)):
+    try:
+        with SessionLocal() as session:
+            delete_draft(session, batch_id, request.state.user, created_at)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return RedirectResponse("/", status_code=303)
+
+
+@app.post("/batches/{batch_id}/manifest/confirm")
+def confirm_manifest(request: Request, batch_id: int, rows: str = Form(...)):
+    """Confirm the preview atomically. Reject a stale browser before overwriting anyone's work."""
+    try:
+        changes = json.loads(rows)
+        if not isinstance(changes, list) or not all(isinstance(row, dict) for row in changes):
+            raise ValueError("Invalid manifest.")
+        with SessionLocal() as session, write_tx(session):
+            batch = _batch_or_404(session, batch_id)
+            pages = sorted(batch.pages, key=manifest_order)
+            if manifest_locked(batch) or session.scalar(select(ExtractionRun.id).where(
+                    ExtractionRun.batch_id == batch_id, ExtractionRun.status.in_(("queued", "running", "cancel_requested")))):
+                raise HTTPException(409, "Manifest locked during extraction or review.")
+            if [row.get("before") for row in changes] != [
+                    [p.id, p.page_number, p.kind, p.metadata_confirmed] for p in pages]:
+                raise HTTPException(409, "The manifest changed. Reload the batch and check the numbers.")
+            for page, row in zip(pages, changes):
+                number = row.get("number")
+                if number is not None and (type(number) is not int or not 1 <= number <= 2147483647):
+                    raise ValueError("Use positive whole page numbers.")
+                if row.get("kind") not in ("cover", "census"):
+                    raise ValueError("Invalid scan type.")
+                update_page_manifest(page, number, row["kind"], session=session, actor=request.state.user)
+            ready, reason = batch_ready(batch)
+            if not ready:
+                raise ValueError(reason)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return RedirectResponse(f"/batches/{batch_id}", status_code=303)
 
 
 @app.post("/batches/{batch_id}/manifest/{action}")
@@ -664,6 +709,9 @@ def resume_run(run_id: int):
             raise HTTPException(status_code=404, detail="Extraction run not found")
         if run.status != "failed":
             raise HTTPException(status_code=400, detail="Only failed runs can be resumed.")
+        ready, reason = batch_ready(_batch_or_404(session, run.batch_id))
+        if not ready:
+            raise HTTPException(400, detail=reason)
         run.status, run.error = "queued", None
         update_progress(
             run,

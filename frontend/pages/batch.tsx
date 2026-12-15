@@ -17,6 +17,7 @@ import type { Snapshot } from "../lib/types";
 export { getServerSideProps } from "../lib/server";
 type Props = ManifestProps &
   ExtractionProps & {
+    delete_token: string | null;
     since: string;
     stream_runs: string;
     snap: Snapshot;
@@ -26,16 +27,7 @@ type Props = ManifestProps &
     error?: string;
   };
 export default function BatchPage(props: Props) {
-  const {
-    batch: b,
-    snap,
-    since,
-    stream_runs,
-    switched,
-    left_behind,
-    queue_count,
-    error,
-  } = props;
+  const { batch: b, snap, since, stream_runs, switched, left_behind, queue_count, error } = props;
   const url = "/batches/" + b.id,
     { user } = useSession();
   // Confirming pages saves in place, so readiness follows each save's answer, not the first render.
@@ -51,7 +43,11 @@ export default function BatchPage(props: Props) {
     run = s.run;
   const steps = [
     ["Page manifest", ready ? "Confirmed" : "Needs attention", ready],
-    ["AI extraction", run?.status.replaceAll("_", " ") || "Not started", run?.status === "completed"],
+    [
+      "AI extraction",
+      run?.status.replaceAll("_", " ") || "Not started",
+      run?.status === "completed",
+    ],
     [
       "Human review",
       s.rows_left + " rows · " + (s.queue_count ?? queue_count) + " fields waiting",
@@ -172,12 +168,27 @@ export default function BatchPage(props: Props) {
           </label>
           <label>
             Line
-            <input name="line" type="number" min="1" max={b.census_year === 1950 ? 30 : 100} required />
+            <input
+              name="line"
+              type="number"
+              min="1"
+              max={b.census_year === 1950 ? 30 : 100}
+              required
+            />
           </label>
           <button className="secondary">Open row</button>
         </form>
         <small>Reopening and saving a finished row adds a decision under your name.</small>
       </section>
+      {props.delete_token && (
+        <Post
+          to={url + "/delete"}
+          confirm={`Permanently delete "${b.name}", its uploaded scans and extraction drafts? This cannot be undone.`}
+        >
+          <Hidden values={{ created_at: props.delete_token }} />
+          <button className="secondary danger">Delete draft batch</button>
+        </Post>
+      )}
     </>
   );
 }

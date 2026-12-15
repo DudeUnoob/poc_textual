@@ -5,6 +5,8 @@ import hashlib
 import json
 import re
 import shutil
+import uuid
+import logging
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,13 +21,67 @@ from validate import validate_records
 
 from .config import (EXPORTS_DIR, MIN_CALIBRATION_SAMPLES, PRECISION_TARGET,
                      RUNS_DIR, SAMPLE_RATE, STORAGE_DIR)
-from .db import (AuditEvent, Batch, CalibrationBand, Export, ExtractionRun, FieldCandidate,
-                 Page, ReviewLease, User, write_tx)
+from .db import (AuditEvent, Batch, BatchMember, CalibrationBand, Export, ExtractionRun, FieldCandidate,
+                 Page, ReviewDecision, ReviewLease, User, write_tx)
 from .schema import get_schema
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 FINAL_STATUSES = {"confirmed", "corrected", "unreadable"}
 QUEUE_STATUSES = {"review_required", "sample_review", "deferred"}
+
+
+def manifest_order(page: Page):
+    """Show scan_2 before scan_10, including for unpadded filenames."""
+    return ([int(part) if part.isdecimal() else part
+             for part in re.split(r"(\d+)", page.original_filename.casefold())], page.id)
+
+
+def can_delete_draft(session: Session, batch: Batch, actor: User) -> bool:
+    if actor.role != "admin" and batch.uploaded_by != actor.id:
+        return False
+    if batch.review_run_id is not None:
+        return False
+    return not any(session.scalar(query.limit(1)) for query in (
+        select(ExtractionRun.id).where(ExtractionRun.batch_id == batch.id,
+                                      ExtractionRun.status.not_in(("completed", "failed", "cancelled"))),
+        select(Export.id).where(Export.batch_id == batch.id),
+        select(ReviewLease.run_id).where(ReviewLease.batch_id == batch.id),
+        select(ReviewDecision.id).join(FieldCandidate).join(Page).where(Page.batch_id == batch.id),
+    ))
+
+
+def delete_draft(session: Session, batch_id: int, actor: User, created_at: str):
+    """Stage only managed directories while holding the write lock, then purge after commit."""
+    staged = []
+    try:
+        with write_tx(session):
+            batch = session.get(Batch, batch_id)
+            if not batch:
+                raise LookupError("Batch not found")
+            if batch.created_at.isoformat() != created_at or not can_delete_draft(session, batch, actor):
+                raise ValueError("Only the uploader or an admin can delete an inactive, unreviewed draft without exports.")
+            run_ids = list(session.scalars(select(ExtractionRun.id).where(ExtractionRun.batch_id == batch_id)))
+            record_audit(session, actor=actor, action="draft_deleted", target=f"batch:{batch_id}",
+                         before={"name": batch.name, "created_at": created_at, "runs": run_ids})
+            session.execute(delete(BatchMember).where(BatchMember.batch_id == batch_id))
+            session.execute(delete(FieldCandidate).where(FieldCandidate.run_id.in_(run_ids)))
+            session.execute(delete(ExtractionRun).where(ExtractionRun.batch_id == batch_id))
+            session.delete(batch)
+            session.flush()
+            for directory in [STORAGE_DIR / f"batch_{batch_id}", *(RUNS_DIR / f"run_{i}" for i in run_ids)]:
+                if directory.is_dir() and not directory.is_symlink():
+                    trash = directory.with_name(f".deleted-{uuid.uuid4().hex}")
+                    directory.rename(trash)
+                    staged.append((directory, trash))
+    except Exception:
+        for directory, trash in staged:
+            trash.rename(directory)
+        raise
+    for _, trash in staged:
+        try:
+            shutil.rmtree(trash)
+        except OSError:
+            logging.exception("Could not purge deleted draft directory %s", trash)
 
 
 def parse_image_hint(filename: str) -> tuple[int | None, str]:

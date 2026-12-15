@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { Alert, Post, Token } from "./ui";
+import { Alert, Hidden, Post, Token } from "./ui";
 import type { Batch, Page } from "../lib/types";
 import { Files } from "lucide-react";
 export type ManifestProps = {
@@ -32,7 +32,10 @@ export function Manifest({
   reason,
   admin,
   onReadiness,
-}: ManifestProps & { admin: boolean; onReadiness: (readiness: Readiness) => void }) {
+}: ManifestProps & {
+  admin: boolean;
+  onReadiness: (readiness: Readiness) => void;
+}) {
   const url = "/batches/" + batch.id + "/manifest/";
   // Open state is chosen once: a save that makes the batch ready must not close the list
   // the reviewer is working in.
@@ -46,6 +49,64 @@ export function Manifest({
   const numberBoxes = useRef(new Map<number, HTMLInputElement>());
   const current = (p: Page): Saved => saved[p.id] ?? p;
   const retained = pages.filter((p) => !p.import_error);
+  // Keep inferred values separate so changing an endpoint recomputes the preview.
+  const [numbers, setNumbers] = useState<Record<number, string>>({});
+  const [kinds, setKinds] = useState<Record<number, string>>({});
+  const rows = retained.map((p) => {
+    const { page_number, kind, metadata_confirmed } = current(p);
+    const value = numbers[p.id] ?? String(page_number ?? "");
+    return {
+      id: p.id,
+      before: [p.id, page_number, kind, metadata_confirmed],
+      kind: kinds[p.id] ?? kind,
+      number: value === "" ? null : Number(value),
+      inferred: false,
+    };
+  });
+  const census = rows.filter((r) => r.kind === "census");
+  let anchor = -1;
+  let mismatch = false;
+  census.forEach((row, i) => {
+    if (row.number == null) return;
+    if (anchor >= 0 && i > anchor + 1) {
+      const first = census[anchor].number!;
+      if (Number.isInteger(first) && first > 0 && row.number - first === i - anchor) {
+        for (let j = anchor + 1; j < i; j++) {
+          census[j].number = first + j - anchor;
+          census[j].inferred = true;
+        }
+      } else mismatch = true;
+    }
+    anchor = i;
+  });
+  const preview = new Map(rows.map((r) => [r.id, r]));
+  const duplicates =
+    new Set(census.map((r) => r.number).filter((n) => n != null)).size <
+    census.filter((r) => r.number != null).length;
+  const complete =
+    census.length > 0 &&
+    rows.length === pages.length &&
+    !duplicates &&
+    rows.every((r) =>
+      r.number == null
+        ? r.kind === "cover"
+        : Number.isInteger(r.number) && r.number > 0 && r.number <= 2147483647,
+    );
+  const bulk = !locked && rows.length > 1 && (!ready || Object.values(unsaved).some(Boolean)) && (
+    <Post to={url + "confirm"} className="line">
+      <Hidden values={{ rows: JSON.stringify(rows) }} />
+      <button disabled={!complete}>Confirm all pages</button>
+      <small>
+        {duplicates
+          ? "Check duplicate page numbers."
+          : mismatch
+            ? "The numbers do not match the count of census pages between them."
+            : rows.some((r) => r.inferred)
+              ? `${rows.filter((r) => r.inferred).length} numbers filled in. Check the order before confirming.`
+              : "Enter the first and last page numbers to fill the gaps. Covers are skipped."}
+      </small>
+    </Post>
+  );
   const confirmedCount = retained.filter((p) => current(p).metadata_confirmed).length;
   const showError = (id: number, message?: string) =>
     setErrors((e) => {
@@ -135,8 +196,8 @@ export function Manifest({
         </small>
       </summary>
       <p>
-        Check the physical order and classify each file. Covers need no page number. Original scans stay
-        unchanged.
+        Check the file order and mark covers first. Enter the first and last census page numbers to
+        fill the gaps, then choose Confirm all pages below the list. Original scans stay unchanged.
       </p>
       {locked ? (
         <>
@@ -216,7 +277,15 @@ export function Manifest({
                           name="page_number"
                           aria-label={"Physical page for " + p.original_filename}
                           min={1}
-                          defaultValue={now.page_number ?? ""}
+                          value={
+                            preview.get(p.id)?.inferred
+                              ? (preview.get(p.id)?.number ?? "")
+                              : (numbers[p.id] ?? now.page_number ?? "")
+                          }
+                          onChange={(e) => {
+                            const value = e.currentTarget.value;
+                            setNumbers((old) => ({ ...old, [p.id]: value }));
+                          }}
                           onInvalid={(e) => {
                             // The browser's own check refused the number: say why on the row
                             // instead of in a tooltip.
@@ -228,6 +297,10 @@ export function Manifest({
                           name="kind"
                           aria-label={"Page type for " + p.original_filename}
                           defaultValue={now.kind}
+                          onChange={(e) => {
+                            const value = e.currentTarget.value;
+                            setKinds((old) => ({ ...old, [p.id]: value }));
+                          }}
                         >
                           <option value="census">Census page</option>
                           <option value="cover">Cover</option>
@@ -251,6 +324,8 @@ export function Manifest({
                           <button className="secondary">Remove rejected file</button>
                         </Post>
                       </>
+                    ) : preview.get(p.id)?.inferred ? (
+                      <span className="badge in_review">Auto-filled</span>
                     ) : now.metadata_confirmed && unsaved[p.id] ? (
                       <span className="badge in_review">Unsaved change</span>
                     ) : now.metadata_confirmed ? (
@@ -265,6 +340,7 @@ export function Manifest({
           </tbody>
         </table>
       </div>
+      {bulk}
     </details>
   );
 }

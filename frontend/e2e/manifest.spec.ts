@@ -243,3 +243,24 @@ test.describe("without JavaScript", () => {
     expect(posted[0]).toContain("page_number=1&");
   });
 });
+
+test("fill a range across covers, confirm in one step and delete the draft", async ({ page }) => {
+  await signIn(page);
+  await page.goto(batchUrl("range"));
+  await page.getByLabel("Page type for scan_02.png").selectOption("cover");
+  await numberBox(page, 1).fill("1");
+  await numberBox(page, 66).fill("66");
+  await expect(numberBox(page, 3)).toHaveValue("");
+  await numberBox(page, 66).fill("65");
+  await expect(numberBox(page, 3)).toHaveValue("2");
+  await expect(numberBox(page, 65)).toHaveValue("64");
+  await page.getByRole("button", { name: "Confirm all pages" }).last().click();
+  await expect(summary(page)).toContainText("66 of 66 confirmed");
+  await page.reload();
+  await summary(page).click();
+  await expect(numberBox(page, 65)).toHaveValue("64");
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Delete draft batch" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  expect((await page.request.get(batchUrl("range"))).status()).toBe(404);
+});

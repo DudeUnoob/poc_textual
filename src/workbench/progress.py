@@ -112,6 +112,11 @@ def classify_failure(error: str | None) -> dict | None:
     if not error:
         return None
     lowered = error.casefold()
+    if 'no census records returned' in lowered:
+        return {"kind": "empty_page", "message": "No census rows were found on this scan.",
+                "action_required": "Open the current file in the page manifest. If it is a title or blank page, "
+                                   "mark it Cover, check the remaining numbers and save before resuming. "
+                                   "For a populated page, check scan quality or try a different model."}
     if 'transcription pearl' in lowered:
         return {'kind': 'pearl_output', 'message': 'Transcription Pearl could not produce a usable page.',
                 'action_required': ('The Pearl pass or its structuring step returned unusable output (see Failure '

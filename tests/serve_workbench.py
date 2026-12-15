@@ -39,7 +39,7 @@ def main():
             session.commit()
         # One batch per manifest test, so saves in one test never change another's counts.
         manifest_batches = {name: _manifest_batch(confirmed_through=39 if name == "deep" else 0)
-                            for name in ("place", "deep", "invalid", "dropped", "during", "reveal", "nojs")}
+                            for name in ("place", "deep", "invalid", "dropped", "during", "reveal", "nojs", "range")}
         try:
             asyncio.run(run_browser(ROOT, uploads, manifest_batches))
         finally:
