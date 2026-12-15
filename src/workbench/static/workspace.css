@@ -84,3 +84,6 @@ fieldset.bare.inline { display: flex; gap: 5px; align-items: center; }
 }
 .changed-note { display: inline-block; border-radius: 999px; padding: 1px 9px; font-size: 12px; font-weight: 650; background: #fef3c7; color: #92400e; }
 .changed-note[hidden] { display: none; }
+
+.compare-pipelines { flex-direction: row; align-items: center; margin: 12px 0; }
+.compare-pipelines input { min-height: auto; width: 18px; height: 18px; flex-shrink: 0; }

@@ -242,7 +242,8 @@ def latest_candidate_run_id_query(batch_id):
 
     The newest run with saved candidates, skipping runs queued only as
     comparison drafts (the extra runs of a "both models/pipelines" request).
-    If only comparison drafts have candidates, the newest of those is used.
+    Legacy comparisons could supply a temporary fallback. Never pin a comparison
+    draft when the reviewer explicitly chose the review model.
 
     ``batch_id`` is an id, or ``Batch.id`` to correlate with an enclosing query over
     batches (the subqueries use their own aliases, so they never correlate by accident).
@@ -257,7 +258,7 @@ def latest_candidate_run_id_query(batch_id):
             .correlate(Batch)
             .scalar_subquery())
     review_source = func.coalesce(run.config["comparison_only"].as_boolean(), False) == False  # noqa: E712
-    return func.coalesce(newest(review_source), newest())
+    return func.coalesce(newest(review_source), newest(run.config["review_model"].as_string().is_(None)))
 
 
 def review_run_id_query(batch_id: int):

@@ -1,11 +1,14 @@
 {% set preselected = default_pipeline() %}
-<label>Extraction pipeline
+<label>Pipeline for review and export
   <select name="pipeline">
     {% for key, option in pipeline_options.items() %}<option value="{{ key }}" {% if key == preselected %}selected{% endif %}>{{ option.label }}</option>{% endfor %}
-    <option value="both">Both pipelines — compare default and Pearl readings</option>
   </select>
 </label>
 <small>{% for key, option in pipeline_options.items() %}<strong>{{ option.short }}:</strong> {{ option.description }} {% endfor %}</small>
+<label class="compare-pipelines">
+  <input type="checkbox" name="compare_pipelines" value="true">
+  Also run the other pipeline for comparison
+</label>
 <label>Models to use
   <select name="model_choice">
     <option value="primary">Anthropic — primary reading</option>
@@ -13,4 +16,4 @@
     <option value="both">Both — compare independent readings</option>
   </select>
 </label>
-<small>Each selected pipeline reads every confirmed census page once with each selected model. Confidence is a self-report, not a guarantee. With several runs, the first selection feeds the review queue; the rest appear in Compare model drafts.</small>
+<small>Each pipeline and model combination creates a separate run. With both models, the primary model supplies the review draft. See the other readings in Compare model drafts.</small>

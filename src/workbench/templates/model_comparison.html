@@ -3,7 +3,7 @@
 <a class="back" href="/batches/{{ batch.id }}">← {{ batch.name }}</a>
 <h1>Compare model drafts</h1>
 <p>The same scan and printed line are shown together. Agreement between models or pipelines is not proof of correctness. Review the handwriting before accepting a value.</p>
-<p>These are original AI drafts; reviewer corrections remain separate. The normal review queue uses the newest run with saved candidates.</p>
+<p>These are original AI drafts. {% if review_run %}Review and export use run #{{ review_run.id }} ({{ review_run.model|run_label }}).{% else %}No review draft is ready yet.{% endif %}</p>
 {% for run in runs %}<p>{{ models[loop.index0]|run_label }}: {% if run %}Run {{ run.id }} · {{ run.model }} · {{ run.status }}{% else %}No run queued{% endif %}</p>{% endfor %}
 <table><thead><tr><th>Scan and line</th><th>Field</th>{% for model in models %}<th>{{ model|run_label }} draft</th>{% endfor %}</tr></thead><tbody>
 {% for row in rows %}<tr>

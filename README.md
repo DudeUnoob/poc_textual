@@ -41,19 +41,24 @@ Each run also chooses a **pipeline**:
   page, correct the draft against the image, then a text-only step maps the text
   to fields (`src/pearl_extract.py`). Pearl reports no confidence, so every Pearl
   field goes to human review and is never auto-accepted.
-- **Both pipelines** queues one run per pipeline, so **Compare model drafts**
-  shows default and Pearl readings side by side.
 
-`CENSUS_PIPELINE=default|pearl` in `.env` sets the preselected option; analysts
-can still choose either per run. Internally a Pearl run's model is
-`pearl:@catalog/model` (see `src/pipelines.py`), which keeps caches, run history
-and comparison columns separate per pipeline. A batch has one review queue: when
-one request starts several runs (both models and/or both pipelines), the first
-selection (default pipeline, primary model) feeds the review queue and exports;
-the others are comparison drafts shown under **Compare model drafts**. If the
-first run has no saved pages yet, the queue temporarily uses a comparison draft;
-once the first run saves pages (for example after Resume), the queue and exports
-return to it, and decisions made on the fallback draft are not exported. The ground-test CLI takes the same choice:
+On the batch page, choose **Pipeline for review and export** before starting
+extraction. Check **Also run the other pipeline for comparison** to see both
+drafts in **Compare model drafts**. Each pipeline runs once per selected model.
+With both models, the primary model supplies the review draft.
+
+The comparison pipeline stays out of review and exports even if it finishes
+first. If the chosen run fails before saving a page, use **Resume** after
+resolving the error. Older requests using `pipeline=both` retain their original
+Default-first order and temporary comparison fallback.
+
+Use **Run another pipeline or model** to repeat extraction. Once someone starts
+review, the batch stays pinned to that run until an explicit switch. Existing
+decisions stay with their original run.
+
+`CENSUS_PIPELINE=default|pearl` sets the initial selection. Pearl model identifiers
+use `pearl:@catalog/model` to distinguish the two methods in audits.
+The ground-test CLI takes the same choice:
 `python scripts/census_ground_test.py prepare ... --pipeline default|pearl|both`.
 `PEARL_MAX_OUTPUT_TOKENS` sets Pearl's per-pass output allowance.
 
