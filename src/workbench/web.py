@@ -562,21 +562,40 @@ def configured_run_models() -> list[str]:
 
 @app.post("/pages/{page_id}/manifest")
 def confirm_page(request: Request, page_id: int, page_number: str | None = Form(None), kind: str = Form(...)):
+    """Confirm one page's number and type.
+
+    A script that sends ``Accept: application/json`` gets the saved row and the batch's
+    readiness after this save as JSON, or an ``{"error": ...}`` body it can show inline; a
+    plain form post (no JavaScript) gets the 303 redirect back to the batch, and its errors
+    stay HTML.
+    """
+    wants_json = "application/json" in request.headers.get("accept", "")
+
+    def refuse(status: int, message: str):
+        if wants_json:
+            return JSONResponse({"error": message}, status_code=status)
+        raise HTTPException(status_code=status, detail=message)
+
     try:
         parsed_page_number = int(page_number) if (page_number or "").strip() else None
     except ValueError:
-        raise HTTPException(status_code=400, detail="Physical page must be a whole number when provided.")
+        return refuse(400, "Physical page must be a whole number when provided.")
     with SessionLocal() as session:
         page = session.get(Page, page_id)
         if not page:
-            raise HTTPException(status_code=404, detail="Page not found")
+            return refuse(404, "Page not found")
         try:
             update_page_manifest(page, parsed_page_number, kind, session=session, actor=request.state.user)
         except ManifestLocked as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            return refuse(409, str(exc))
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            return refuse(400, str(exc))
         session.commit()
+        if wants_json:
+            ready, reason = batch_ready(page.batch)
+            return JSONResponse({"id": page.id, "page_number": page.page_number, "kind": page.kind,
+                                 "metadata_confirmed": page.metadata_confirmed,
+                                 "batch": {"ready": ready, "reason": reason}})
         return RedirectResponse(f"/batches/{page.batch_id}", status_code=303)
 
 
