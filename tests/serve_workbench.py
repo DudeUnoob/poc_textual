@@ -1,0 +1,69 @@
+"""Loopback-only Playwright fixture with isolated storage and no extraction worker."""
+import asyncio
+import os
+import sys
+import shutil
+import tempfile
+from pathlib import Path
+
+import uvicorn
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="census-ui-") as directory:
+        os.environ.update(WORKBENCH_DATA_DIR=directory, CENSUS_PROVIDER="gemini",
+                          WORKBENCH_DATABASE_URL=f"sqlite:///{Path(directory).as_posix()}/ui.db",
+                          WORKBENCH_COOKIE_SECURE="0")
+        from conftest import ROOT, add_ready_user
+        from test_workspace_golden import _fixture_batch
+        from workbench.db import Batch, Page, SessionLocal, User, engine, init_db
+        from workbench.workspace import record_upload
+        from sqlalchemy import select
+
+        init_db()
+        email = "reviewer@example.edu"
+        add_ready_user(email, role="admin")
+        add_ready_user("nojs@example.edu")
+        scan = ROOT / "data/raw_images/1950_11-2A/page-02.png"
+        uploads = Path(directory) / "scans"
+        uploads.mkdir()
+        shutil.copyfile(scan, uploads / "sheet_01.png")
+        batch_id, page_id = _fixture_batch()
+        with SessionLocal() as session:
+            batch = session.get(Batch, batch_id)
+            batch.name = "Bastrop Township"
+            user = session.scalar(select(User).where(User.email == email))
+            record_upload(session, batch=batch, user=user)
+            session.get(Page, page_id).stored_path = str(scan)
+            session.commit()
+        try:
+            asyncio.run(run_browser(ROOT, uploads))
+        finally:
+            engine.dispose()
+
+
+async def run_browser(root, uploads):
+    config = uvicorn.Config("workbench.web:app", host="127.0.0.1", port=0, log_level="warning")
+    server = uvicorn.Server(config)
+    with config.bind_socket() as sock:
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            while not server.started:
+                if task.done():
+                    await task
+                    raise RuntimeError("Fixture server failed to start")
+                await asyncio.sleep(0.05)
+            child = await asyncio.create_subprocess_exec(
+                "node", "node_modules/@playwright/test/cli.js", "test", *sys.argv[1:],
+                cwd=root / "frontend",
+                env={**os.environ, "SCAN_FOLDER": str(uploads), "UI_TEST_URL": f"http://127.0.0.1:{sock.getsockname()[1]}"},
+            )
+            code = await child.wait()
+        finally:
+            server.should_exit = True
+            await task
+    raise SystemExit(code)
+
+
+if __name__ == "__main__":
+    main()

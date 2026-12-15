@@ -13,3 +13,11 @@ __pycache__
 results
 # Research data never goes into the image; the app stores its own files in a mounted volume.
 data
+frontend/.next/
+frontend/next-env.d.ts
+frontend/*.tsbuildinfo
+frontend/test-results/
+frontend/playwright-report/
+poc_textual/
+.agents/
+.claude/

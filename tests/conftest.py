@@ -1,9 +1,9 @@
 import os
-import re
 import sys
 import tempfile
-from html import unescape
 from pathlib import Path
+
+from bs4 import BeautifulSoup
 
 # Make src importable in tests without installing the package.
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,30 +65,36 @@ def sign_in_new_user(client, email=None, role="reviewer"):
     return email
 
 
-def hidden_inputs(html):
-    """name -> value (list when repeated) for the hidden inputs of the first row/claim form in a page."""
+def hidden_inputs(form):
+    """Read the submitted fields independent of React's HTML attribute ordering."""
     values = {}
-    for name, value in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', html):
-        value = unescape(value)
+    for element in form.select('input[type="hidden"][name]'):
+        name, value = element["name"], element["value"]
         if name in values:
-            values[name] = values[name] if isinstance(values[name], list) else [values[name]]
+            if not isinstance(values[name], list):
+                values[name] = [values[name]]
             values[name].append(value)
         else:
             values[name] = value
     return values
 
 
+def keep_mine_form(html):
+    form = BeautifulSoup(html, "html.parser").select_one(
+        'form[method="post"][data-review-form]:has(input[name="conflict_choice"][value="keep_mine"])')
+    assert form
+    return form["action"], hidden_inputs(form)
+
+
 def row_form(html):
     """The claimed row form: action URL, hidden fields and the prefilled values per candidate."""
-    match = re.search(r'<form class="row-review-form" method="post" action="([^"]+)"(.*?)</form>', html, re.S)
-    assert match, html[:2000]
-    body = match.group(2)
-    fields = hidden_inputs(body)
+    form = BeautifulSoup(html, "html.parser").select_one('form.row-review-form[method="post"]')
+    assert form
+    fields = hidden_inputs(form)
     ids = fields["candidate_id"] if isinstance(fields["candidate_id"], list) else [fields["candidate_id"]]
-    values = {cid: unescape(re.search(rf'name="value_{cid}" value="([^"]*)"', body).group(1)) for cid in ids}
-    names = dict(re.findall(r'<label for="value-(\d+)">([^<]+)</label>', body))
-    return {"action": match.group(1), "fields": fields, "ids": ids, "values": values,
-            "names": {cid: unescape(names[cid]) for cid in ids}}
+    values = {cid: form.select_one(f'input[name="value_{cid}"]')["value"] for cid in ids}
+    names = {cid: form.select_one(f'label[for="value-{cid}"]').get_text() for cid in ids}
+    return {"action": form["action"], "fields": fields, "ids": ids, "values": values, "names": names}
 
 
 def row_post_data(form, values=None, resolutions=None, **extra):

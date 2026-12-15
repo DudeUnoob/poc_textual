@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from conftest import sign_in_new_user
 from PIL import Image
@@ -140,7 +141,8 @@ def test_default_pipeline_setting_controls_unspecified_runs(monkeypatch):
     with TestClient(app) as client:
         sign_in_new_user(client)
         batch_id, _ = _batch(SessionLocal, Batch, Page)
-        assert '<option value="pearl" selected>' in client.get(f'/batches/{batch_id}').text
+        page = BeautifulSoup(client.get(f'/batches/{batch_id}').text, "html.parser")
+        assert page.select_one('select[name="pipeline"] option[selected]')["value"] == "pearl"
         client.post(f'/batches/{batch_id}/runs', data={'model_choice': 'both'}, follow_redirects=False)
         with SessionLocal() as session:
             runs = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id)).all()
@@ -276,7 +278,12 @@ def test_reviewer_selects_source_when_comparing_pipelines(monkeypatch, pipeline)
         sign_in_new_user(client)
         batch_id, page_id = _batch(SessionLocal, Batch, Page)
         url = f"/batches/{batch_id}"
-        assert 'name="compare_pipelines"' in client.get(url).text
+        form = BeautifulSoup(client.get(url).text, "html.parser")
+        assert {o["value"] for o in form.select('select[name="pipeline"] option')} == {"default", "pearl"}
+        checkbox = form.select_one('input[name="compare_pipelines"][type="checkbox"][value="true"]')
+        assert checkbox and not checkbox.has_attr("checked")
+        assert "@primary/vision" in form.select_one('option[value="primary"]').text
+        assert "@alternative/other" in form.select_one('option[value="comparison"]').text
         response = client.post(f"{url}/runs", data={
             "pipeline": pipeline, "compare_pipelines": "true", "model_choice": "both",
         }, follow_redirects=False)

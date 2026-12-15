@@ -16,7 +16,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+from starlette.middleware.gzip import GZipMiddleware
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from PIL import Image
 from provider_config import get_provider_config, require_credentials
 import pipelines
@@ -25,6 +27,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from . import admin, auth, csrf, workspace
 from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db
+from .frontend import FRONTEND, NO_STORE, STATIC, pick, render, renderer
 from .progress import now_iso, progress_data, run_snapshot, update_progress
 from .schema import get_schema
 from .services import (ManifestLocked, batch_ready, create_export, import_files, lock_manifest,
@@ -33,13 +36,6 @@ from .services import (ManifestLocked, batch_ready, create_export, import_files,
 
 log = logging.getLogger(__name__)
 
-TEMPLATES = Jinja2Templates(directory=str(__file__.replace("web.py", "templates")))
-TEMPLATES.env.filters["run_label"] = pipelines.label
-TEMPLATES.env.globals.update(is_catalog_model=pipelines.is_catalog_model,
-                             pipeline_options=pipelines.PIPELINES,
-                             default_pipeline=pipelines.default_pipeline,
-                             csrf_field=csrf.csrf_field)
-STATIC_DIR = __file__.replace("web.py", "static")
 DEFAULT_MODEL = get_provider_config().portkey_model
 
 # Snapshot streams (TDD "Streams run off the event loop"): poll, send on change,
@@ -50,28 +46,6 @@ STREAM_RECHECK_SECONDS = 60.0
 
 # A user with a temporary password may only reach these until they change it.
 PASSWORD_CHANGE_PATHS = {"/account/password", "/logout"}
-NO_STORE = {"Cache-Control": "no-store"}
-
-
-def _ago(moment: datetime | None) -> str:
-    if moment is None:
-        return ""
-    seconds = max(0, int((workspace.clock() - moment).total_seconds()))
-    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
-        if seconds >= size:
-            count = seconds // size
-            return f"{count} {unit}{'s' if count != 1 else ''} ago"
-    return "just now"
-
-
-def _initials(email: str) -> str:
-    local = (email or "?").split("@")[0]
-    parts = [p for p in local.replace("_", ".").replace("-", ".").split(".") if p]
-    return "".join(p[0] for p in parts[:2]).upper() if len(parts) > 1 else local[:2].upper()
-
-
-TEMPLATES.env.filters["ago"] = _ago
-TEMPLATES.env.filters["initials"] = _initials
 
 
 def extraction_config(total_pages: int, model: str | None = None) -> dict:
@@ -94,13 +68,37 @@ def extraction_config(total_pages: int, model: str | None = None) -> dict:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
+    try:
+        yield
+    finally:
+        await run_in_threadpool(renderer.stop)
 
 
 # Every POST except /login must echo the CSRF token (csrf.protect, a route dependency).
 app = FastAPI(title="Census Review Workbench", lifespan=lifespan, dependencies=[Depends(csrf.protect)])
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+assets = GZipMiddleware(StaticFiles(directory=STATIC, check_dir=False), minimum_size=1024, compresslevel=4)
+app.mount("/_next/static", assets, name="static")
 app.include_router(admin.router)
+
+
+@app.get("/static/app.css", include_in_schema=False)
+def stylesheet():
+    # Compatibility URL for clients checking the original stylesheet.
+    return FileResponse(FRONTEND / "styles" / "app.css")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(FRONTEND / "styles" / "book.svg", media_type="image/svg+xml")
+
+
+@app.exception_handler(StarletteHTTPException)
+async def browser_error(request: Request, error: StarletteHTTPException):
+    if "text/html" in request.headers.get("accept", "") and getattr(request.state, "user", None):
+        return await run_in_threadpool(render, request, "problem", {
+            "code": error.status_code, "detail": str(error.detail),
+        }, error.status_code)
+    return await http_exception_handler(request, error)
 
 
 async def _gate(request: Request, call_next):
@@ -130,6 +128,11 @@ async def require_sign_in(request: Request, call_next):
 
     Also issues the CSRF cookie; the token itself is checked by ``csrf.protect``.
     """
+    if request.url.path.startswith("/_next/static/"):
+        response = await call_next(request)
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
     request.state.user = None
     csrf.token_for(request)
     response = await _gate(request, call_next)
@@ -144,7 +147,7 @@ def _set_session_cookie(response: Response, user: User) -> None:
 
 @app.get("/login")
 def login_page(request: Request, next: str = "/", error: str | None = None):
-    return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": error})
+    return render(request, "login", {"next": auth.safe_next(next), "error": error})
 
 
 @app.post("/login")
@@ -155,7 +158,8 @@ async def login(request: Request, email: str = Form(...), password: str = Form(.
         message = ("Too many failed attempts. Wait 15 minutes and try again."
                    if auth.throttled(auth.normalize_email(email)) else "Email or password is incorrect.")
         await asyncio.sleep(0.5)
-        return TEMPLATES.TemplateResponse(request, "login.html", {"next": auth.safe_next(next), "error": message, "email": email}, status_code=401)
+        return await run_in_threadpool(render, request, "login", {
+            "next": auth.safe_next(next), "error": message, "email": email}, 401)
     target = "/account/password" if user.must_change_password else auth.safe_next(next)
     response = RedirectResponse(target, status_code=303)
     _set_session_cookie(response, user)
@@ -171,7 +175,7 @@ def logout():
 
 @app.get("/account/password")
 def password_page(request: Request):
-    return TEMPLATES.TemplateResponse(request, "password.html", {"error": None, "done": False})
+    return render(request, "password", {"error": None, "done": False})
 
 
 @app.post("/account/password")
@@ -191,7 +195,7 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
             except ValueError as exc:
                 error = str(exc)
         if error:
-            return TEMPLATES.TemplateResponse(request, "password.html", {"error": error, "done": False}, status_code=400)
+            return render(request, "password", {"error": error, "done": False}, status_code=400)
         user.password_hash = auth.hash_password(new)
         user.must_change_password = False
         user.session_version += 1  # signs out other browsers
@@ -199,7 +203,7 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
         session.refresh(user)
         session.expunge(user)
         request.state.user = user
-        response = TEMPLATES.TemplateResponse(request, "password.html", {"error": None, "done": True})
+        response = render(request, "password", {"error": None, "done": True})
         _set_session_cookie(response, user)
         return response
 
@@ -256,11 +260,10 @@ def render_row_crop(image_path: str, line: int, schema, field: str | None = None
 
 def _run_progress(session: Session) -> dict[int, dict]:
     """Newest run per batch: status and page progress (dashboard cards)."""
-    latest: dict[int, ExtractionRun] = {}
-    for run in session.scalars(select(ExtractionRun).order_by(ExtractionRun.id)):
-        latest[run.batch_id] = run
+    newest = select(func.max(ExtractionRun.id)).group_by(ExtractionRun.batch_id)
     briefs = {}
-    for batch_id, run in latest.items():
+    for run in session.scalars(select(ExtractionRun).where(ExtractionRun.id.in_(newest))):
+        batch_id = run.batch_id
         progress = progress_data(run)
         briefs[batch_id] = {"id": run.id, "status": run.status,
                             "completed_pages": int(progress.get("completed_pages") or 0),
@@ -305,26 +308,15 @@ def dashboard(request: Request, tab: str = "mine"):
         for summary in summaries:
             run = summary["run"]
             summary["hint"] = _next_step_hint(batches[summary["batch_id"]], run["status"] if run else None, summary)
-            summary["others"] = [email for email in summary["present"] if email != user.email]
-            summary["continue_url"] = _continue_url(summary)
         resume = next((s for s in mine if s["status"] == "in_review" and s["rows_left"]), None)
         resume_page = None
         if resume and resume["last_page_id"]:
             resume_page = session.scalar(select(Page.page_number).where(Page.id == resume["last_page_id"]))
-    if resume and resume["last_active_at"]:
-        resume["last_active"] = datetime.fromisoformat(resume["last_active_at"])
-    tab = "all" if tab == "all" else "mine"
-    return TEMPLATES.TemplateResponse(request, "dashboard.html", {
-        "summaries": summaries, "mine": mine, "tab": tab, "shown": mine if tab == "mine" else summaries,
-        "resume": resume, "resume_page": resume_page, "has_batches": bool(summaries),
+    return render(request, "dashboard", {
+        "initial": payload, "tab": "all" if tab == "all" else "mine",
+        "resume_id": resume["batch_id"] if resume else None, "resume_page": resume_page,
+        "now": workspace.clock().isoformat(),
     })
-
-
-def _continue_url(summary: dict) -> str:
-    url = f"/review/rows/next?batch_id={summary['batch_id']}"
-    if summary.get("last_page_id") and summary.get("last_line"):
-        url += f"&prefer_page_id={summary['last_page_id']}&prefer_line={summary['last_line']}"
-    return url
 
 
 async def _snapshot_events(request: Request, build):
@@ -387,6 +379,10 @@ def _batch_payload(session: Session, batch_id: int, since: datetime | None, run_
         runs = session.scalars(select(ExtractionRun).where(ExtractionRun.id.in_(run_ids),
                                                            ExtractionRun.batch_id == batch_id)).all()
         snapshot["run_cards"] = {str(run.id): run_snapshot(session, run) for run in runs}
+        # The clock alone would send a new snapshot every second forever.
+        for card in snapshot["run_cards"].values():
+            card.pop("server_time", None)
+        snapshot["queue_count"] = review_queue_count(session, batch_id)
     return snapshot
 
 
@@ -456,20 +452,25 @@ def batch_detail(request: Request, batch_id: int, switched: int | None = None, e
         if latest_source and latest_source.status == "failed" and latest_source not in current_runs:
             current_runs.append(latest_source)
         earlier_runs = [run for run in runs if run not in current_runs]
-        run_snapshots = {run.id: run_snapshot(session, run) for run in runs}
+        run_snapshots = {run.id: run_snapshot(session, run) for run in current_runs}
+        for run in earlier_runs:
+            state = run_snapshot(session, run)
+            run_snapshots[run.id] = {key: state[key] for key in ("message", "error", "completed_pages", "total_pages")}
         snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
         queue_count = review_queue_count(session, batch_id)
         left_behind = (workspace.reviewed_field_count(session, batch_id=batch_id, run_id=batch.review_run_id)
                        if snap["newer_run_id"] else 0)
-        return TEMPLATES.TemplateResponse(request, "batch.html", {
-            "batch": batch, "ready": ready, "reason": reason, "runs": runs, "current_runs": current_runs,
-            "has_active_runs": bool(active),
+        settings = get_provider_config()
+        return render(request, "batch", {
+            "batch": batch, "pages": sorted(batch.pages, key=lambda p: p.original_filename),
+            "ready": ready, "reason": reason, "current_runs": current_runs,
+            "pipelines": pipelines.PIPELINES, "preselected": pipelines.default_pipeline(),
+            "models": {"primary": settings.portkey_model, "comparison": settings.comparison_model},
             "earlier_runs": earlier_runs, "review_run_id": review_run_id, "run_snapshots": run_snapshots,
-            "queue_count": queue_count, "row_count": snap["rows_left"], "snap": snap,
+            "queue_count": queue_count, "snap": snap,
             "locked": manifest_locked(batch), "left_behind": left_behind, "switched": switched,
             "error": error, "since": workspace.clock().isoformat(),
             "stream_runs": ",".join(str(run.id) for run in current_runs),
-            "is_admin": request.state.user.role == "admin",
         })
 
 
@@ -538,7 +539,7 @@ def compare_model_drafts(request: Request, batch_id: int, page: int = 1):
         total=len(rows)
         review_id = review_run_id_for(session, batch_id)
         review_run = session.get(ExtractionRun, review_id) if review_id is not None else None
-        return TEMPLATES.TemplateResponse(request,'model_comparison.html',{'batch':batch,'models':models,
+        return render(request,'comparison',{'batch':batch,'models':[pipelines.label(model) for model in models],
             'review_run': review_run,
             'runs':runs,'rows':rows[(page-1)*100:page*100],'page':page,'total':total,'has_next':page*100<total})
 
@@ -766,7 +767,7 @@ def row_crop(page_id: int, line: int, field: str | None = None):
 # --------------------------------------------------------------------------- review
 #
 # GET pages only read (no-store); a row is reserved by POST /review/claim from the page
-# (workspace.js, or the no-JS "Start reviewing" button) with a tab id made fresh on each
+# (the React client, or the no-JS "Start reviewing" button) with a tab id made fresh on each
 # page load (D11). Saves go through workspace.save_row, the only decision writer.
 
 def _batch_or_404(session: Session, batch_id: int) -> Batch:
@@ -781,16 +782,12 @@ def _page_context(request: Request, batch: Batch, snap: dict, **extra) -> dict:
             "me": request.state.user.email, **extra}
 
 
-def _render(request: Request, template: str, context: dict, status_code: int = 200):
-    return TEMPLATES.TemplateResponse(request, template, context, status_code=status_code, headers=NO_STORE)
-
-
 def _shell(request: Request, batch_id: int, claim: dict, heading: str):
     with SessionLocal() as session:
         batch = _batch_or_404(session, batch_id)
         snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
     claim = {key: value for key, value in claim.items() if value is not None}
-    return _render(request, "review_row.html", _page_context(
+    return render(request, "review", _page_context(
         request, batch, snap, mode="shell", claim_fields=claim, heading=heading, tab_id=uuid.uuid4().hex))
 
 
@@ -833,7 +830,7 @@ def review_single_row(request: Request, batch_id: int, page_number: int, line: i
             except LookupError as exc:
                 raise HTTPException(status_code=404, detail=str(exc))
             snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
-            return _render(request, "review_row.html", _page_context(
+            return render(request, "review", _page_context(
                 request, batch, snap, mode="view", row=row, page_id=page.id, line_number=line))
     return _shell(request, batch_id, {"page_id": page_id, "line": line},
                   heading=f"Opening page {page_number}, line {line}…")
@@ -882,7 +879,7 @@ async def claim(request: Request):
                                                   exclude=_pair(form, "exclude_page_id", "exclude_line"))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
-    return _render_claim(request, batch_id, tab_id, result)
+    return await run_in_threadpool(_render_claim, request, batch_id, tab_id, result)
 
 
 def _render_claim(request: Request, batch_id: int, tab_id: str, result):
@@ -891,22 +888,22 @@ def _render_claim(request: Request, batch_id: int, tab_id: str, result):
         snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
         context = _page_context(request, batch, snap, tab_id=tab_id)
         if isinstance(result, workspace.QueueEmpty):
-            return _render(request, "queue_empty.html", context)
+            return render(request, "review", {**context, "mode": "empty"})
         if isinstance(result, workspace.AllReserved):
-            return _render(request, "review_busy.html", {**context, "kind": "all_reserved", "result": result})
+            return render(request, "review", {**context, "mode": "busy", "kind": "all_reserved", "result": result})
         key = result.lease_key
         page = session.get(Page, key.page_id)
         context.update(page=page, line_number=key.line_number,
                        row_url=f"/batches/{batch_id}/rows/{page.page_number}/{key.line_number}")
         if isinstance(result, workspace.Held):
-            return _render(request, "review_busy.html", {**context, "kind": "held", "result": result})
+            return render(request, "review", {**context, "mode": "busy", "kind": "held", "result": result})
         if isinstance(result, workspace.OwnOtherTab):
-            return _render(request, "review_busy.html", {**context, "kind": "own_tab", "result": result})
+            return render(request, "review", {**context, "mode": "busy", "kind": "own_tab", "result": result})
         all_fields = session.scalars(select(FieldCandidate).where(
             FieldCandidate.run_id == key.run_id, FieldCandidate.page_id == key.page_id,
             FieldCandidate.line_number == key.line_number).order_by(FieldCandidate.field_name)).all()
         histories = workspace.field_histories(session, [f.candidate_id for f in result.fields])
-        return _render(request, "review_row.html", {
+        return render(request, "review", {
             **context, "mode": "form", "claim": result, "all_fields": all_fields, "histories": histories})
 
 
@@ -965,7 +962,7 @@ async def decide_row(request: Request, run_id: int, page_id: int, line_number: i
             raise HTTPException(status_code=400, detail=str(exc))
     if isinstance(result, (workspace.Saved, workspace.Replayed)):
         return RedirectResponse(result.next_url, status_code=303)
-    return _render_refusal(request, submission, fields, result)
+    return await run_in_threadpool(_render_refusal, request, submission, fields, result)
 
 
 def _render_refusal(request: Request, submission: workspace.RowSubmission, fields: list[dict], result):
@@ -984,9 +981,9 @@ def _render_refusal(request: Request, submission: workspace.RowSubmission, field
                             action=f"/review/rows/{submission.run_id}/{submission.page_id}/{submission.line_number}")
     if isinstance(result, workspace.Conflict):
         conflicts = {c.candidate_id: c for c in result.fields}
-        return _render(request, "review_conflict.html", {**context, "conflicts": conflicts}, status_code=409)
+        return render(request, "review", {**context, "mode": "conflict", "conflicts": conflicts}, status_code=409)
     kind = "save_held" if isinstance(result, workspace.Held) else "moved"
-    return _render(request, "review_busy.html", {**context, "kind": kind, "result": result}, status_code=409)
+    return render(request, "review", {**context, "mode": "busy", "kind": kind, "result": result}, status_code=409)
 
 
 @app.post("/batches/{batch_id}/exports")
@@ -1006,7 +1003,10 @@ def export_detail(request: Request, export_id: int):
         export = session.get(Export, export_id)
         if not export:
             raise HTTPException(status_code=404, detail="Export not found")
-        return TEMPLATES.TemplateResponse(request, "export.html", {"export": export})
+        return render(request, "export", {
+            "file": pick(export, "id", "batch_id", "version"),
+            "rows": export.summary["rows"], "unresolved": export.summary["unresolved_fields"],
+        })
 
 
 @app.get("/exports/{export_id}/{filename}")
