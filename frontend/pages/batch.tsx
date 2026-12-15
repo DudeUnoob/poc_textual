@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ArrowRight, Download, Columns2, Check } from "lucide-react";
 import {
   Back,
@@ -10,7 +11,7 @@ import {
   useSession,
   useStream,
 } from "../components/ui";
-import { Manifest, type ManifestProps } from "../components/manifest";
+import { Manifest, type ManifestProps, type Readiness } from "../components/manifest";
 import { Extraction, type ExtractionProps } from "../components/extraction";
 import type { Snapshot } from "../lib/types";
 export { getServerSideProps } from "../lib/server";
@@ -30,7 +31,6 @@ export default function BatchPage(props: Props) {
     snap,
     since,
     stream_runs,
-    ready,
     switched,
     left_behind,
     queue_count,
@@ -38,6 +38,11 @@ export default function BatchPage(props: Props) {
   } = props;
   const url = "/batches/" + b.id,
     { user } = useSession();
+  // Confirming pages saves in place, so readiness follows each save's answer, not the first render.
+  const [{ ready, reason }, setReadiness] = useState<Readiness>({
+    ready: props.ready,
+    reason: props.reason,
+  });
   const { data: s, status } = useStream(
     url + "/stream?since=" + encodeURIComponent(since) + "&runs=" + stream_runs,
     snap,
@@ -132,7 +137,13 @@ export default function BatchPage(props: Props) {
           </li>
         ))}
       </ol>
-      <Manifest {...props} admin={user.role === "admin"} />
+      <Manifest
+        {...props}
+        ready={ready}
+        reason={reason}
+        onReadiness={setReadiness}
+        admin={user.role === "admin"}
+      />
       <Extraction
         options={props}
         url={url}

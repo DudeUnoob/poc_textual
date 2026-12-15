@@ -392,37 +392,52 @@ def test_manifest_unlock_is_admin_only_and_audited(app, clock):
                          follow_redirects=False).status_code == 303
 
 
-def _page_number_and_kind(page_id):
+def _page_state(page_id):
     from workbench.db import Page, SessionLocal
     with SessionLocal() as session:
         page = session.get(Page, page_id)
-        return page.page_number, page.kind
+        return page.page_number, page.kind, page.metadata_confirmed
+
+
+def _pending_page(batch_id):
+    """A second scan in the batch, imported but not yet confirmed."""
+    from workbench.db import Page, SessionLocal
+    with SessionLocal() as session:
+        page = Page(batch_id=batch_id, original_filename="p2.jpg", stored_path="/tmp/p2.jpg",
+                    sha256=uuid.uuid4().hex, page_number=None, kind="census", metadata_confirmed=False)
+        session.add(page)
+        session.commit()
+        return page.id
 
 
 def test_manifest_confirm_answers_scripts_with_json_and_forms_with_a_redirect(app, clock):
     """Scripts that ask for JSON save a row in place; a plain form post keeps the redirect (no JavaScript)."""
-    batch_id, page_id, _ = _batch()
+    batch_id, _, _ = _batch()
+    page_id = _pending_page(batch_id)
     reviewer, _ = _client(app)
     as_script = {"Accept": "application/json"}
     confirm = f"/pages/{page_id}/manifest"
 
-    for blank_or_bad in ("", "0", "1.5"):
-        response = reviewer.post(confirm, data={"page_number": blank_or_bad, "kind": "census"}, headers=as_script)
-        assert response.status_code == 400
-        assert response.headers["content-type"].startswith("application/json")
-        assert response.json()["error"]  # the message the row shows inline
-    assert _page_number_and_kind(page_id) == (1, "census")  # refused values change nothing
+    refusals = {"": "Census pages require a positive physical page number.",
+                "0": "Census pages require a positive physical page number.",
+                "1.5": "Physical page must be a whole number when provided."}
+    for value, message in refusals.items():
+        response = reviewer.post(confirm, data={"page_number": value, "kind": "census"}, headers=as_script)
+        assert (response.status_code, response.json()) == (400, {"error": message})
+        assert _page_state(page_id) == (None, "census", False)  # a refused page stays pending
 
+    # Confirming the batch's last pending page reports the batch ready, read after the save.
     saved = reviewer.post(confirm, data={"page_number": "2", "kind": "census"}, headers=as_script)
     assert saved.status_code == 200
-    assert saved.json() == {"id": page_id, "page_number": 2, "kind": "census", "metadata_confirmed": True}
+    assert saved.json() == {"id": page_id, "page_number": 2, "kind": "census", "metadata_confirmed": True,
+                            "batch": {"ready": True, "reason": None}}
 
     again = reviewer.post(confirm, data={"page_number": "2", "kind": "census"}, headers=as_script)
-    assert again.status_code == 200 and again.json()["page_number"] == 2  # a retry of the same value
+    assert (again.status_code, again.json()) == (200, saved.json())  # a retry of the same value
 
     plain = reviewer.post(confirm, data={"page_number": "3", "kind": "census"}, follow_redirects=False)
     assert plain.status_code == 303 and plain.headers["location"] == f"/batches/{batch_id}"
-    assert _page_number_and_kind(page_id) == (3, "census")
+    assert _page_state(page_id) == (3, "census", True)
     assert reviewer.post(confirm, data={"page_number": "0", "kind": "census"}).status_code == 400
 
     _claim(reviewer, batch_id, "lock")  # the first claim pins the run and locks the manifest
@@ -430,7 +445,7 @@ def test_manifest_confirm_answers_scripts_with_json_and_forms_with_a_redirect(ap
     assert locked.status_code == 409 and "Locked" in locked.json()["error"]
     retry = reviewer.post(confirm, data={"page_number": "3", "kind": "census"}, headers=as_script)
     assert retry.status_code == 200  # re-confirming the saved value stays safe while locked
-    assert _page_number_and_kind(page_id) == (3, "census")
+    assert _page_state(page_id) == (3, "census", True)
 
 
 def test_the_per_field_flow_is_gone_and_old_links_redirect(app, clock):

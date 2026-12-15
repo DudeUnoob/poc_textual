@@ -1,5 +1,6 @@
 """Loopback-only Playwright fixture with isolated storage and no extraction worker."""
 import asyncio
+import json
 import os
 import sys
 import shutil
@@ -36,15 +37,17 @@ def main():
             record_upload(session, batch=batch, user=user)
             session.get(Page, page_id).stored_path = str(scan)
             session.commit()
-        manifest_batch_ids = [_manifest_batch() for _ in range(4)]  # one per manifest test
+        # One batch per manifest test, so saves in one test never change another's counts.
+        manifest_batches = {name: _manifest_batch(confirmed_through=39 if name == "deep" else 0)
+                            for name in ("place", "deep", "invalid", "dropped", "during", "reveal", "nojs")}
         try:
-            asyncio.run(run_browser(ROOT, uploads, manifest_batch_ids))
+            asyncio.run(run_browser(ROOT, uploads, manifest_batches))
         finally:
             engine.dispose()
 
 
-def _manifest_batch(pages: int = 66) -> int:
-    """A 66-scan batch with no review yet, so the manifest can be confirmed row by row."""
+def _manifest_batch(pages: int = 66, confirmed_through: int = 0) -> int:
+    """A 66-scan batch with no review yet; scans up to ``confirmed_through`` are already confirmed."""
     from workbench.db import Batch, Page, SessionLocal
     with SessionLocal() as session:
         batch = Batch(name="Deep manifest", county="Bastrop", state="Texas", census_year=1950,
@@ -54,12 +57,13 @@ def _manifest_batch(pages: int = 66) -> int:
         for number in range(1, pages + 1):
             session.add(Page(batch_id=batch.id, original_filename=f"scan_{number:02d}.png",
                              stored_path=f"/tmp/scan_{number:02d}.png", sha256=f"{number:064x}",
-                             page_number=None, kind="census", metadata_confirmed=False))
+                             page_number=number if number <= confirmed_through else None, kind="census",
+                             metadata_confirmed=number <= confirmed_through))
         session.commit()
         return batch.id
 
 
-async def run_browser(root, uploads, manifest_batch_ids):
+async def run_browser(root, uploads, manifest_batches):
     config = uvicorn.Config("workbench.web:app", host="127.0.0.1", port=0, log_level="warning")
     server = uvicorn.Server(config)
     with config.bind_socket() as sock:
@@ -73,7 +77,7 @@ async def run_browser(root, uploads, manifest_batch_ids):
             child = await asyncio.create_subprocess_exec(
                 "node", "node_modules/@playwright/test/cli.js", "test", *sys.argv[1:],
                 cwd=root / "frontend",
-                env={**os.environ, "SCAN_FOLDER": str(uploads), "MANIFEST_BATCH_IDS": ",".join(str(i) for i in manifest_batch_ids), "UI_TEST_URL": f"http://127.0.0.1:{sock.getsockname()[1]}"},
+                env={**os.environ, "SCAN_FOLDER": str(uploads), "MANIFEST_BATCHES": json.dumps(manifest_batches), "UI_TEST_URL": f"http://127.0.0.1:{sock.getsockname()[1]}"},
             )
             code = await child.wait()
         finally:

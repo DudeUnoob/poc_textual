@@ -7,13 +7,23 @@ export type ManifestProps = {
   pages: Page[];
   ready: boolean;
   locked: boolean;
-  reason?: string;
+  reason?: string | null;
 };
+export type Readiness = { ready: boolean; reason?: string | null };
 type Saved = Pick<Page, "page_number" | "kind" | "metadata_confirmed">;
-// Confirming saves in place: the row updates here without a page load, so the reviewer
-// keeps their scroll position and focus in a long batch. The page reloads only once every
-// page is confirmed. Without JavaScript the form posts normally and the server redirects
-// back to the batch.
+const UNVERIFIED =
+  "The connection dropped before the server answered, so this save could not be verified. Your number is still here; press Confirm to save it again.";
+
+// Whether a row's form shows values other than the ones the server last saved.
+function differs(form: HTMLFormElement, saved: Saved) {
+  const typed = (form.elements.namedItem("page_number") as HTMLInputElement).value.trim();
+  const kind = (form.elements.namedItem("kind") as HTMLSelectElement).value;
+  return (typed === "" ? null : Number(typed)) !== saved.page_number || kind !== saved.kind;
+}
+
+// Confirming saves in place: the row, the summary and the batch's readiness update without
+// a page load, so the reviewer keeps their scroll position and focus in a long batch.
+// Without JavaScript the form posts normally and the server redirects back to the batch.
 export function Manifest({
   batch,
   pages,
@@ -21,82 +31,101 @@ export function Manifest({
   locked,
   reason,
   admin,
-}: ManifestProps & { admin: boolean }) {
+  onReadiness,
+}: ManifestProps & { admin: boolean; onReadiness: (readiness: Readiness) => void }) {
   const url = "/batches/" + batch.id + "/manifest/";
+  // Open state is chosen once: a save that makes the batch ready must not close the list
+  // the reviewer is working in.
+  const [startOpen] = useState(!ready);
   const [saved, setSaved] = useState<Record<number, Saved>>({});
   const [errors, setErrors] = useState<Record<number, string>>({});
-  const [busy, setBusy] = useState<Record<number, boolean>>({});
+  const [unsaved, setUnsaved] = useState<Record<number, boolean>>({});
+  // Mirrors of state that overlapping saves read before React re-renders.
+  const latest = useRef<Record<number, Saved>>({});
+  const pending = useRef(new Set<number>());
   const numberBoxes = useRef(new Map<number, HTMLInputElement>());
   const current = (p: Page): Saved => saved[p.id] ?? p;
   const retained = pages.filter((p) => !p.import_error);
   const confirmedCount = retained.filter((p) => current(p).metadata_confirmed).length;
+  const showError = (id: number, message?: string) =>
+    setErrors((e) => {
+      const next = { ...e };
+      if (message) next[id] = message;
+      else delete next[id];
+      return next;
+    });
+
+  // Move to the next row still waiting, only while the reviewer is still in the row they
+  // saved, and scroll only when that row is out of view. Focus on the body counts as still
+  // there: Safari does not focus a button on click.
+  function advanceFrom(index: number, form: HTMLFormElement) {
+    const active = document.activeElement;
+    if (active !== document.body && !form.contains(active)) return;
+    const next = pages
+      .slice(index + 1)
+      .find((p) => !p.import_error && !(latest.current[p.id] ?? p).metadata_confirmed);
+    const box = next && numberBoxes.current.get(next.id);
+    if (!box) return;
+    box.focus({ preventScroll: true });
+    const { top, bottom } = box.getBoundingClientRect();
+    if (top < 0 || bottom > window.innerHeight) box.scrollIntoView({ block: "nearest" });
+  }
 
   async function save(event: FormEvent<HTMLFormElement>, index: number) {
     event.preventDefault();
     const page = pages[index];
-    if (busy[page.id]) return;
     const form = event.currentTarget;
+    if (pending.current.has(page.id)) return;
     const body = new URLSearchParams();
     new FormData(form).forEach((value, name) => {
       if (typeof value === "string") body.append(name, value);
     });
-    setBusy((b) => ({ ...b, [page.id]: true }));
-    setErrors((e) => {
-      const next = { ...e };
-      delete next[page.id];
-      return next;
-    });
+    pending.current.add(page.id);
+    showError(page.id);
     try {
-      const response = await fetch(form.action, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body,
-      });
-      const data = await response.json().catch(() => null);
-      if (!response.ok) {
-        setErrors((e) => ({
-          ...e,
-          [page.id]: data?.error ?? "This page was not saved. Try again.",
-        }));
+      let response: Response;
+      try {
+        response = await fetch(form.action, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body,
+        });
+      } catch {
+        showError(page.id, UNVERIFIED);
         return;
       }
-      setSaved((s) => ({
-        ...s,
-        [page.id]: {
-          page_number: data.page_number,
-          kind: data.kind,
-          metadata_confirmed: data.metadata_confirmed,
-        },
-      }));
-      // Focus the next row still waiting, or the next row at all. preventScroll keeps the
-      // viewport where the reviewer left it.
-      const after = pages.slice(index + 1).filter((p) => !p.import_error);
-      const isDone = (p: Page) => p.id === page.id || current(p).metadata_confirmed;
-      const target = after.find((p) => !isDone(p)) ?? after[0];
-      if (target) numberBoxes.current.get(target.id)?.focus({ preventScroll: true });
-      const done = retained.filter((p) => isDone(p)).length;
-      if (done === retained.length) {
-        // Every page is confirmed: readiness and the next steps come from the server, so
-        // reload once. The browser restores the scroll position on reload.
-        window.location.reload();
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        showError(page.id, data?.error ?? "This page was not saved. Try again.");
+        return;
       }
-    } catch {
-      setErrors((e) => ({
-        ...e,
-        [page.id]:
-          "Could not reach the server, so this page was not saved. Your number is still here; press Confirm to try again.",
-      }));
+      if (!data) {
+        showError(page.id, UNVERIFIED);
+        return;
+      }
+      const now: Saved = {
+        page_number: data.page_number,
+        kind: data.kind,
+        metadata_confirmed: data.metadata_confirmed,
+      };
+      latest.current = { ...latest.current, [page.id]: now };
+      setSaved(latest.current);
+      // An edit made while the save was in flight is newer than what the server confirmed.
+      const changed = differs(form, now);
+      setUnsaved((u) => ({ ...u, [page.id]: changed }));
+      onReadiness(data.batch);
+      advanceFrom(index, form);
     } finally {
-      setBusy((b) => ({ ...b, [page.id]: false }));
+      pending.current.delete(page.id);
     }
   }
 
   return (
-    <details className="panel" open={!ready}>
+    <details className="panel" open={startOpen}>
       <summary>
         <Files />
         Page manifest{" "}
@@ -169,8 +198,12 @@ export function Manifest({
                     <form
                       method="post"
                       action={"/pages/" + p.id + "/manifest"}
-                      noValidate
                       onSubmit={(e) => void save(e, index)}
+                      onChange={(e) => {
+                        // Read the form now: React clears currentTarget before the updater runs.
+                        const changed = differs(e.currentTarget, now);
+                        setUnsaved((u) => ({ ...u, [p.id]: changed }));
+                      }}
                     >
                       <Token />
                       <fieldset disabled={locked} className="line compact">
@@ -184,6 +217,12 @@ export function Manifest({
                           aria-label={"Physical page for " + p.original_filename}
                           min={1}
                           defaultValue={now.page_number ?? ""}
+                          onInvalid={(e) => {
+                            // The browser's own check refused the number: say why on the row
+                            // instead of in a tooltip.
+                            e.preventDefault();
+                            showError(p.id, e.currentTarget.validationMessage);
+                          }}
                         />
                         <select
                           name="kind"
@@ -212,6 +251,8 @@ export function Manifest({
                           <button className="secondary">Remove rejected file</button>
                         </Post>
                       </>
+                    ) : now.metadata_confirmed && unsaved[p.id] ? (
+                      <span className="badge in_review">Unsaved change</span>
                     ) : now.metadata_confirmed ? (
                       <span className="badge reviewed">Confirmed</span>
                     ) : (

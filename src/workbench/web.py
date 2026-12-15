@@ -564,9 +564,10 @@ def configured_run_models() -> list[str]:
 def confirm_page(request: Request, page_id: int, page_number: str | None = Form(None), kind: str = Form(...)):
     """Confirm one page's number and type.
 
-    A script that sends ``Accept: application/json`` gets the saved row as JSON, or an
-    ``{"error": ...}`` body it can show inline; a plain form post (no JavaScript) gets the
-    303 redirect back to the batch, and its errors stay HTML.
+    A script that sends ``Accept: application/json`` gets the saved row and the batch's
+    readiness after this save as JSON, or an ``{"error": ...}`` body it can show inline; a
+    plain form post (no JavaScript) gets the 303 redirect back to the batch, and its errors
+    stay HTML.
     """
     wants_json = "application/json" in request.headers.get("accept", "")
 
@@ -591,8 +592,10 @@ def confirm_page(request: Request, page_id: int, page_number: str | None = Form(
             return refuse(400, str(exc))
         session.commit()
         if wants_json:
+            ready, reason = batch_ready(page.batch)
             return JSONResponse({"id": page.id, "page_number": page.page_number, "kind": page.kind,
-                                 "metadata_confirmed": page.metadata_confirmed})
+                                 "metadata_confirmed": page.metadata_confirmed,
+                                 "batch": {"ready": ready, "reason": reason}})
         return RedirectResponse(f"/batches/{page.batch_id}", status_code=303)
 
 
