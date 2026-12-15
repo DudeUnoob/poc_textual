@@ -47,9 +47,25 @@ It prints a temporary password.
 
 ## Deploy updates
 
+GitHub Actions deploys pushes to `main` after the tests and container build
+pass. The deploy job uses GitHub OIDC and the `Census-DeployMain` SSM document
+to tell the EC2 host to deploy that revision. The host builds the images before
+restarting the workbench and checks web and worker health afterward. If another
+commit has already reached `main`, the older deployment is skipped and its
+replacement's workflow takes over.
+
+To configure the workflow for this instance or refresh the SSM document after
+editing `deploy-main.sh`, run this from the repository root with an AWS
+administrator profile and an authenticated GitHub CLI:
+
 ```bash
-git push origin mvp-aws-deploy
-./deploy.sh              # or ./deploy.sh other-branch
+python infra/mvp/configure_github_deploy.py --instance INSTANCE_ID --url APP_URL
+```
+
+For a manual deployment:
+
+```bash
+./deploy.sh main         # or ./deploy.sh other-branch
 ```
 
 This runs `git fetch/checkout/pull --ff-only` in `/opt/census` and restarts
