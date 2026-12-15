@@ -1,0 +1,25 @@
+{
+  "name": "census-review-workbench",
+  "private": true,
+  "scripts": {
+    "test": "python ../tests/serve_workbench.py",
+    "build": "next build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.2.0",
+    "@fontsource-variable/source-serif-4": "^5.2.0",
+    "lucide-react": "^0.577.0",
+    "next": "16.5.1",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "prettier": "^3.8.0",
+    "typescript": "^5.9.0"
+  }
+}

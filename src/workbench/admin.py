@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from . import accounts
 from .db import AuditEvent, SessionLocal, User
+from .frontend import pick, render
 
 
 def require_admin(request: Request) -> User:
@@ -26,14 +27,14 @@ router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
 
 def _page(request: Request, *, status_code: int = 200, error: str | None = None,
           notice: str | None = None, temporary: tuple[str, str] | None = None):
-    from .web import TEMPLATES  # templates are configured once, in web.py
     with SessionLocal() as session:
         users = accounts.list_accounts(session)
         emails = dict(session.execute(select(User.id, User.email)).all())
         events = session.scalars(select(AuditEvent).where(AuditEvent.target.like("user:%"))
                                  .order_by(AuditEvent.id.desc()).limit(25)).all()
-    return TEMPLATES.TemplateResponse(request, "admin_users.html", {
-        "users": users, "events": events, "emails": emails, "error": error, "notice": notice,
+    return render(request, "accounts", {
+        "users": users, "events": [{**pick(e, "created_at", "action", "target"),
+                                     "actor": emails.get(e.actor_id, "command line")} for e in events], "error": error, "notice": notice,
         "temporary": temporary, "roles": accounts.ROLES,
     }, status_code=status_code)
 

@@ -1,7 +1,7 @@
 """Double-submit CSRF tokens.
 
 Every browser gets a random token in an HttpOnly, SameSite=Strict cookie. Pages put
-the same token in a hidden ``csrf_token`` form field (``csrf_field``) and in a
+the same token in a hidden ``csrf_token`` form field and in a
 ``<meta name="csrf-token">`` tag that scripts send back as ``X-CSRF-Token``.
 
 ``protect`` is a route dependency installed on the whole app: every state-changing
@@ -15,7 +15,6 @@ import hmac
 import secrets
 
 from fastapi import HTTPException, Request, Response
-from markupsafe import Markup, escape
 
 from . import auth
 
@@ -33,7 +32,7 @@ def _valid(token: str | None) -> bool:
 
 
 def token_for(request: Request) -> str:
-    """The browser's token, or a new one (stored on request.state for templates)."""
+    """The browser's token, or a new one (stored on request.state for rendering)."""
     token = getattr(request.state, "csrf_token", None)
     if token:
         return token
@@ -50,11 +49,6 @@ def set_cookie(request: Request, response: Response) -> None:
     if token and request.cookies.get(COOKIE_NAME) != token:
         response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="strict",
                             secure=auth.COOKIE_SECURE, path="/")
-
-
-def csrf_field(request: Request) -> Markup:
-    """Hidden form input carrying this browser's token (Jinja global)."""
-    return Markup(f'<input type="hidden" name="{FIELD_NAME}" value="{escape(token_for(request))}">')
 
 
 async def protect(request: Request) -> None:

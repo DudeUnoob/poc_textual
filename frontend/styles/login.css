@@ -1,0 +1,170 @@
+.login {
+  display: grid;
+  grid-template-columns: 50% 50%;
+  min-height: 100svh;
+  background: #fcfbf6;
+}
+.login-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 48px;
+  padding: clamp(32px, 5.5vh, 68px) clamp(36px, 5vw, 96px);
+}
+.login-body {
+  margin: auto;
+  width: min(100%, 410px);
+}
+.login-body h1 {
+  font-size: clamp(48px, 4.2vw, 66px);
+  font-weight: 510;
+  margin: 13px 0 9px;
+}
+.login-body > p {
+  font-size: 16px;
+}
+.login-body .stack {
+  margin-top: 34px;
+  gap: 23px;
+}
+.login-body input {
+  min-height: 50px;
+  padding-left: 16px;
+}
+.login-body .stack > button {
+  margin-top: 4px;
+  min-height: 51px;
+  font-size: 16px;
+  gap: 12px;
+}
+.login-body .help {
+  margin-top: 25px;
+  font-size: 14px;
+  text-align: center;
+}
+.help strong {
+  color: var(--ink);
+  font-weight: 610;
+}
+.login-panel footer {
+  font-size: 13px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: #67736b;
+}
+.landscape {
+  margin: 18px 18px 18px 0;
+  position: relative;
+  border-radius: 17px;
+  overflow: hidden;
+  background: #e7e1cd;
+}
+.landscape:before,
+.landscape:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.landscape:before {
+  background: url("./bastrop.webp") 64% 53% / cover;
+  z-index: 0;
+}
+.landscape:after {
+  border: 1px solid #fff7d994;
+  inset: 16px;
+  border-radius: 9px;
+  pointer-events: none;
+}
+.plate {
+  position: absolute;
+  inset: auto 0 0;
+  text-align: center;
+  padding: 25% 15px clamp(54px, 8vh, 98px);
+  font-size: clamp(32px, 3.2vw, 56px);
+  color: #fffcec;
+  background: linear-gradient(transparent, #071f18e8);
+  font-weight: 440;
+}
+.plate small {
+  color: #fffae8;
+  letter-spacing: 0.22em;
+  margin-top: 17px;
+  display: block;
+}
+.star {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.star:before,
+.star:after {
+  content: "";
+  width: 57px;
+  height: 1px;
+  background: #fffbe3a6;
+}
+@media (max-width: 880px) {
+  .login {
+    grid-template-columns: 56% 44%;
+  }
+  .plate {
+    font-size: 28px;
+  }
+  .plate small {
+    font-size: 10px;
+  }
+  .login-panel {
+    padding-inline: 32px;
+  }
+}
+@media (max-width: 720px) {
+  .login {
+    display: flex;
+    flex-direction: column;
+  }
+  .login-panel {
+    flex: 1;
+    padding: 28px 24px;
+    gap: 33px;
+  }
+  .login-panel .brand {
+    font-size: 20px;
+  }
+  .login-body .stack {
+    gap: 17px;
+    margin-top: 23px;
+  }
+  .login-body .help {
+    margin-top: 16px;
+    text-wrap: balance;
+  }
+  .login-panel footer {
+    align-self: center;
+  }
+  .landscape {
+    order: 1;
+    margin: 0 14px 14px;
+    height: 178px;
+    border-radius: 12px;
+  }
+  .landscape:before {
+    background-position: 70% 46%;
+  }
+  .landscape:after {
+    inset: 9px;
+  }
+  .plate {
+    padding: 44px 12px 22px;
+    font-size: 24px;
+  }
+  .plate small {
+    margin-top: 6px;
+  }
+  .plate .star {
+    display: none;
+  }
+}

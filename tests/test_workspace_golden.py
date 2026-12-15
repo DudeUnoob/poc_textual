@@ -8,14 +8,13 @@ hand before committing it.
 from __future__ import annotations
 
 import os
-import re
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from conftest import hidden_inputs, row_form, row_post_data, sign_in_new_user
+from conftest import keep_mine_form, row_form, row_post_data, sign_in_new_user
 
 GOLDEN = Path(__file__).parent / "fixtures" / "workspace_golden.csv"
 
@@ -95,10 +94,9 @@ def test_two_reviewers_with_a_conflict_and_a_reopen_export_the_golden_csv(monkey
         _save(bob, theirs, Surname="Smythe")
         conflict = alice.post(mine["action"], data=row_post_data(mine, values={"Surname": "Smith"}))
         assert conflict.status_code == 409 and "Smythe" in conflict.text
-        keep_mine = re.search(r'<form method="post" action="([^"]+)" data-review-form>(.*?)</form>', conflict.text, re.S)
-        data = hidden_inputs(keep_mine.group(2))
+        action, data = keep_mine_form(conflict.text)
         assert data["conflict_choice"] == "keep_mine"
-        assert alice.post(keep_mine.group(1), data=data, follow_redirects=False).status_code == 303
+        assert alice.post(action, data=data, follow_redirects=False).status_code == 303
 
         # Bob reopens line 1: Alice's "Louis" is prefilled and survives; he fixes the given name.
         reopened = _claim(bob, batch_id, "b3", page_id=page_id, line=1)

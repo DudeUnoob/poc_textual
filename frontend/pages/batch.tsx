@@ -1,0 +1,172 @@
+import { ArrowRight, Download, Columns2, Check } from "lucide-react";
+import {
+  Back,
+  Title,
+  Post,
+  Alert,
+  Hidden,
+  Live,
+  Progress,
+  useSession,
+  useStream,
+} from "../components/ui";
+import { Manifest, type ManifestProps } from "../components/manifest";
+import { Extraction, type ExtractionProps } from "../components/extraction";
+import type { Snapshot } from "../lib/types";
+export { getServerSideProps } from "../lib/server";
+type Props = ManifestProps &
+  ExtractionProps & {
+    since: string;
+    stream_runs: string;
+    snap: Snapshot;
+    switched: number | null;
+    left_behind: number;
+    queue_count: number;
+    error?: string;
+  };
+export default function BatchPage(props: Props) {
+  const {
+    batch: b,
+    snap,
+    since,
+    stream_runs,
+    ready,
+    switched,
+    left_behind,
+    queue_count,
+    error,
+  } = props;
+  const url = "/batches/" + b.id,
+    { user } = useSession();
+  const { data: s, status } = useStream(
+    url + "/stream?since=" + encodeURIComponent(since) + "&runs=" + stream_runs,
+    snap,
+  );
+  const next = s.newer_run_id,
+    run = s.run;
+  const steps = [
+    ["Page manifest", ready ? "Confirmed" : "Needs attention", ready],
+    ["AI extraction", run?.status.replaceAll("_", " ") || "Not started", run?.status === "completed"],
+    [
+      "Human review",
+      s.rows_left + " rows · " + (s.queue_count ?? queue_count) + " fields waiting",
+      s.rows_total > 0 && !s.rows_left,
+    ],
+  ] as const;
+  return (
+    <>
+      <Title>{b.name}</Title>
+      <div className="split">
+        <Back />
+        <Live status={status} />
+      </div>
+      <div className="split heading">
+        <div>
+          <div className="kicker">
+            {b.census_year} · ED {b.enumeration_district}
+          </div>
+          <h1>{b.name}</h1>
+          <p>
+            {b.county}, {b.state}
+            {b.source_reference && " · " + b.source_reference}
+          </p>
+        </div>
+        <div className="line">
+          <a className="button secondary" href={url + "/models"}>
+            <Columns2 />
+            Compare model drafts
+          </a>
+          <Post to={url + "/exports"}>
+            <button className="secondary">
+              <Download />
+              Export reviewed data
+            </button>
+          </Post>
+          {s.rows_left > 0 && (
+            <a className="button" href={"/review/rows/next?batch_id=" + b.id}>
+              Review {s.rows_left} rows <ArrowRight />
+            </a>
+          )}
+        </div>
+      </div>
+      <Alert>{error}</Alert>
+      {switched !== null && (
+        <Alert ok>
+          Review switched to run #{s.review_run_id}. {switched} reviewed field
+          {switched === 1 ? "" : "s"} stayed on the previous run.
+        </Alert>
+      )}
+      {next != null && (
+        <section className="panel">
+          <h2>New extraction ready</h2>
+          <p>Review stays on run #{s.review_run_id} until someone switches.</p>
+          {next === snap.newer_run_id ? (
+            <details>
+              <summary>{"Switch review to run #" + next}</summary>
+              <Post to={url + "/review-run"}>
+                <Hidden values={{ run_id: next }} />
+                <Alert>
+                  {left_behind +
+                    " reviewed field" +
+                    (left_behind === 1 ? "" : "s") +
+                    " stay on run " +
+                    s.review_run_id +
+                    " and won't carry over."}
+                </Alert>
+                <button>Yes, switch review to run #{next}</button>
+              </Post>
+            </details>
+          ) : (
+            <a href={url}>Reload to switch to run #{next}</a>
+          )}
+        </section>
+      )}
+      <ol className="steps">
+        {steps.map(([name, detail, done], i) => (
+          <li key={name}>
+            <span className={done ? "complete" : ""}>{done ? <Check /> : i + 1}</span>
+            <div>
+              {name}
+              <small>{detail}</small>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <Manifest {...props} admin={user.role === "admin"} />
+      <Extraction
+        options={props}
+        url={url}
+        ready={ready}
+        source={s.review_run_id}
+        pinned={!!b.review_run_id}
+        live={s.run_cards}
+      />
+      <section className="panel">
+        <div className="split">
+          <h2>Human review</h2>
+          <strong>
+            {s.rows_done}/{s.rows_total} rows done · {s.rows_left} left · {s.deferred} deferred
+          </strong>
+        </div>
+        <Progress done={s.rows_done} total={s.rows_total} />
+        <p>
+          Reviewing now ·{" "}
+          {s.reserved.map((r) => r.by + " (page " + r.page + ", line " + r.line + ")").join(", ") ||
+            "Nobody"}
+        </p>
+        <form method="get" action={url + "/open-row"} className="line open-row">
+          <label>
+            Physical page
+            <input name="page" type="number" min="1" required />
+          </label>
+          <label>
+            Line
+            <input name="line" type="number" min="1" max="30" required />
+          </label>
+          <button className="secondary">Open row</button>
+        </form>
+        <small>Reopening and saving a finished row adds a decision under your name.</small>
+      </section>
+    </>
+  );
+}

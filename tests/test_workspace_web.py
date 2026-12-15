@@ -12,6 +12,7 @@ import re
 import threading
 import uuid
 from datetime import datetime, timedelta
+from html import unescape
 from io import BytesIO
 
 import pytest
@@ -19,7 +20,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import select, update
 
-from conftest import csrf_token, hidden_inputs, row_form, row_post_data, sign_in, sign_in_new_user
+from conftest import csrf_token, keep_mine_form, row_form, row_post_data, sign_in, sign_in_new_user
 
 
 class FakeClock:
@@ -203,10 +204,9 @@ def test_stale_save_shows_mine_vs_theirs_and_keep_mine_saves(app, clock):
     assert "Louis" in conflict.text and "Lewes" in conflict.text and bob_email in conflict.text
     assert [d.value for d in _decisions(page_id, 1) if d.reviewer == alice_email] == []
 
-    keep_mine = re.search(r'<form method="post" action="([^"]+)" data-review-form>(.*?)</form>', conflict.text, re.S)
-    data = hidden_inputs(keep_mine.group(2))
+    action, data = keep_mine_form(conflict.text)
     assert data["conflict_choice"] == "keep_mine"
-    saved = alice.post(keep_mine.group(1), data=data, follow_redirects=False)
+    saved = alice.post(action, data=data, follow_redirects=False)
     assert saved.status_code == 303
     rows = _decisions(page_id, 1)
     assert ("Surname", alice_email, "corrected", "Louis") in rows and ("Surname", bob_email, "corrected", "Lewes") in rows
@@ -285,7 +285,7 @@ def test_a_save_after_the_review_moved_runs_is_refused_with_values_kept(app, clo
         newer_id = newer.id
     page = bob.get(f"/batches/{batch_id}").text
     assert f"Switch review to run #{newer_id}" in page
-    assert f"2 reviewed fields stay on run {run_id} and won't carry over." in page
+    assert f"2 reviewed fields stay on run {run_id} and won't carry over." in unescape(page)
     switched = bob.post(f"/batches/{batch_id}/review-run", data={"run_id": newer_id}, follow_redirects=False)
     assert switched.status_code == 303 and switched.headers["location"] == f"/batches/{batch_id}?switched=2"
     assert len(_audit("review_run_switched", f"batch:{batch_id}")) == 1
@@ -468,3 +468,30 @@ def test_streams_send_a_snapshot_and_close_once_the_session_is_revoked(app, cloc
     assert snapshots and snapshots[0]["batch_id"] == batch_id and snapshots[0]["rows_left"] == 3
     assert snapshots[0]["present"] == [alice_email]
     assert result["events"][-1].get("event") == "signed_out"
+
+
+def test_next_pages_and_claim_data_only_expose_display_fields(app, clock):
+    from bs4 import BeautifulSoup
+
+    batch_id, page_id, _ = _batch()
+    reviewer, _ = _client(app)
+    page = reviewer.get(f"/batches/{batch_id}")
+    assert page.headers["cache-control"] == "no-store"
+    document = BeautifulSoup(page.text, "html.parser")
+    assert document.select_one("#__NEXT_DATA__")
+    assert "stored_path" not in page.text and "password_hash" not in page.text
+    asset = document.select_one('script[src^="/_next/static/"]')["src"]
+    public = TestClient(app).get(asset)
+    assert public.status_code == 200 and "immutable" in public.headers["cache-control"]
+
+    response = reviewer.post("/review/claim", headers={"accept": "application/json"},
+                             data={"batch_id": batch_id, "tab_id": "example", "page_id": page_id, "line": 1})
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["mode"] == "form" and data["claim"]["lease_key"]["line_number"] == 1
+    assert "stored_path" not in data["page"] and "password_hash" not in data["user"]
+    assert "/tmp/p.jpg" not in response.text
+
+    missing = reviewer.get("/batches/999999999", headers={"accept": "text/html"})
+    assert missing.status_code == 404 and "Batch not found" in missing.text
+    assert reviewer.get("/batches/999999999").json() == {"detail": "Batch not found"}

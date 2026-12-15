@@ -67,11 +67,17 @@ See [deployment settings](docs/DEPLOYMENT.md) for health checks, persistent
 storage, secret-file mounting, retry limits, and local setup. This is a local
 single-worker application; a public host needs authentication and TLS.
 
-## Local Python setup
+## Local workbench setup
+
+Docker Compose builds the UI automatically. For local development and web tests,
+use Node.js 24 and Python 3.12. From the repository root, install the dependencies
+and build the Next.js pages before starting FastAPI.
 
 ```
 python -m venv .venv
 ./.venv/Scripts/python.exe -m pip install -r requirements-dev.txt
+npm ci --prefix frontend
+npm run build --prefix frontend
 ```
 
 On macOS or Linux, use `.venv/bin/python`. Run the web app and worker in separate
@@ -81,6 +87,17 @@ terminals with `PYTHONPATH=src`:
 python -m uvicorn workbench.web:app --host 127.0.0.1 --port 8000
 python -m workbench.worker
 ```
+
+FastAPI serves the app on port 8000 and starts a private Next.js renderer on demand.
+It owns the public URLs, session and CSRF checks, database access, uploads, live
+streams and downloads. The renderer receives page data on loopback and exits with
+the web process. Rebuild and restart the web process after changing files in
+`frontend/`. The worker and CLI do not start Node.
+
+Run `python -m pytest -q` for backend and rendered HTML checks. With the virtual
+environment active and Chrome installed, `npm test --prefix frontend` runs the
+browser tests on a temporary database. Set `PW_CHANNEL=msedge` to use Edge.
+The browser tests use a fixture and never start an extraction worker.
 
 Provider configuration is shared across web, worker, extractor and benchmark.
 The extractor also accepts an explicit catalog model:
