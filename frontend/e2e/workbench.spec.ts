@@ -55,6 +55,9 @@ test("import a folder and confirm the manifest without starting a paid run", asy
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByText("Import another batch").click();
   await page.getByLabel("Batch name").fill("Bastrop import");
+  await page.getByLabel("Census year").selectOption("1920");
+  await page.locator('input[name="state"]').fill("Texas");
+  await page.locator('input[name="county"]').fill("Bastrop");
   await page.getByLabel("Enumeration district").fill("11-2A");
   await page.locator('input[name="files"]').setInputFiles(process.env.SCAN_FOLDER!);
   await page.getByRole("button", { name: "Import and check pages" }).click();
@@ -73,6 +76,17 @@ test("import a folder and confirm the manifest without starting a paid run", asy
   await page.getByRole("link", { name: "Compare model drafts" }).click();
   await expect(page.getByText("No review draft is ready yet.")).toBeVisible();
   await expect(page.getByText(/No drafts saved/)).toBeVisible();
+  await page.goto("/?tab=all");
+  const filters = page.getByRole("group", { name: "Filter batches" });
+  await filters.getByLabel("Year").selectOption("1920");
+  await filters.getByLabel("State").selectOption("Texas");
+  await filters.getByLabel("County").selectOption("Bastrop");
+  await filters.getByLabel("District").selectOption("11-2A");
+  await filters.locator("select").last().selectOption({ index: 1 });
+  await expect(page.locator(".batch-card")).toHaveCount(1);
+  await expect(page.locator(".batch-card")).toContainText("Bastrop import");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page.getByRole("link", { name: "Bastrop Township" })).toBeVisible();
 });
 
 test.describe("without JavaScript", () => {

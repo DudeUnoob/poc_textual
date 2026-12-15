@@ -30,8 +30,23 @@ function History({ items, expanded = false }: { items: Change[]; expanded?: bool
     </>
   );
 }
-function Evidence({ page, line }: { page: number; line: number }) {
+function Evidence({ page, line, year }: { page: number; line: number; year: number }) {
   const url = "/pages/" + page;
+  if (year !== 1950)
+    return (
+      <div className="evidence">
+        <div className="line">
+          <ScanLine />
+          {year} census page · Line {line}
+        </div>
+        <div className="scan">
+          <img alt="Full census page" src={url + "/crop?line=" + line} />
+        </div>
+        <a href={url + "/image"} target="_blank" rel="noreferrer">
+          Open original scan
+        </a>
+      </div>
+    );
   return (
     <div className="evidence">
       <div className="line">
@@ -56,7 +71,9 @@ export function ReadOnly({ view: v }: { view: View }) {
     <>
       <div className="split heading">
         <div>
-          <div className="kicker">{"Page " + r.page_number + " · Line " + line + " · Read-only"}</div>
+          <div className="kicker">
+            {"Page " + r.page_number + " · Line " + line + " · Read-only"}
+          </div>
           <h1>Current row values</h1>
           <p>
             {r.holder_email
@@ -64,11 +81,14 @@ export function ReadOnly({ view: v }: { view: View }) {
               : "Nobody is reviewing this row right now."}
           </p>
         </div>
-        <a className="button" href={"/batches/" + v.batch.id + "/rows/" + r.page_number + "/" + line}>
+        <a
+          className="button"
+          href={"/batches/" + v.batch.id + "/rows/" + r.page_number + "/" + line}
+        >
           Open to edit
         </a>
       </div>
-      <Evidence page={v.page_id} line={line} />
+      <Evidence year={v.batch.census_year} page={v.page_id} line={line} />
       <div className="panel scroll">
         <table>
           <thead>
@@ -98,7 +118,15 @@ export function ReadOnly({ view: v }: { view: View }) {
     </>
   );
 }
-export function Editor({ edit, children, left }: { edit: Edit; children: ReactNode; left: number }) {
+export function Editor({
+  edit,
+  children,
+  left,
+}: {
+  edit: Edit;
+  children: ReactNode;
+  left: number;
+}) {
   const { claim: c, histories, all_fields } = edit;
   const { run_id, page_id, line_number: line } = c.lease_key;
   const warning = useLease(c);
@@ -138,8 +166,8 @@ export function Editor({ edit, children, left }: { edit: Edit; children: ReactNo
       </div>
       {c.reopened && (
         <Alert ok>
-          These are the current saved values. Saving adds a new decision under your name and keeps the
-          history.
+          These are the current saved values. Saving adds a new decision under your name and keeps
+          the history.
         </Alert>
       )}
       <form
@@ -149,10 +177,12 @@ export function Editor({ edit, children, left }: { edit: Edit; children: ReactNo
         action={"/review/rows/" + run_id + "/" + page_id + "/" + line}
       >
         <Token />
-        <Hidden values={{ tab_id: c.tab_id, lease_token: c.token, submission_id: c.submission_id }} />
+        <Hidden
+          values={{ tab_id: c.tab_id, lease_token: c.token, submission_id: c.submission_id }}
+        />
         <div className="sticky">
           <Alert>{warning}</Alert>
-          <Evidence page={page_id} line={line} />
+          <Evidence year={edit.batch.census_year} page={page_id} line={line} />
           <div className="line save">
             <label>
               Decision note (optional)

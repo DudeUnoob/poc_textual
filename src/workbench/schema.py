@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from utils import COMPARE_FIELDS_1950, PRIORITY_FIELDS_1950
+from utils import COMPARE_FIELDS_1950, PRIORITY_FIELDS_1950, load_column_schema
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,30 @@ SCHEMAS = {
         },
     )
 }
+
+
+# Only Form P1 has measured crop geometry. For earlier forms keep the
+# original printed numbers (including 51–100) and show the entire scan.
+_CORE = ["Dwelling Number", "Family Number", "Surname", "Given Name",
+         "Relation to Head of House", "Relationship", "Relation to Head",
+         "Race", "Gender", "Sex", "Age", "Marital Status", "Birth Place",
+         "Birthplace", "Father's Birthplace", "Mother's Birthplace",
+         "Father's Birth Place", "Mother's Birth Place", "Occupation", "Industry"]
+_FIELDS = ["Street", "Street Name", "Street Number", "House Number", *_CORE]
+for year in range(1850, 1950, 10):
+    # No cleaned 1890 workbook exists in this project.
+    columns = (set(_CORE) - {"Sex", "Relationship", "Relation to Head", "Birth Place",
+                             "Father's Birth Place", "Mother's Birth Place", "Industry"}
+               if year == 1890 else set(load_column_schema(year)))
+    if not {"Surname", "Given Name", "Age"} <= columns:
+        raise ValueError(f"Missing population schema for {year}")
+    fields = [field for field in _FIELDS if field in columns]
+    SCHEMAS[year] = CensusSchema(
+        year=year, fields=fields,
+        priority_fields=[field for field in fields if field in PRIORITY_FIELDS_1950
+                         or field in {"Sex", "Relationship", "Relation to Head", "Birthplace"}],
+        expected_lines=100, data_top=0, data_bottom=1, field_bounds={},
+    )
 
 
 def get_schema(year: int) -> CensusSchema:

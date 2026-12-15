@@ -161,7 +161,7 @@ export default function BatchPage(props: Props) {
           </label>
           <label>
             Line
-            <input name="line" type="number" min="1" max="30" required />
+            <input name="line" type="number" min="1" max={b.census_year === 1950 ? 30 : 100} required />
           </label>
           <button className="secondary">Open row</button>
         </form>

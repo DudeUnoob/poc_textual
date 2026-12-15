@@ -16,7 +16,7 @@ export default function Login({
       <div className="login-panel">
         <Brand />
         <div className="login-body">
-          <div className="kicker">1950 Census Pilot</div>
+          <div className="kicker">Census Review</div>
           <h1>Sign in</h1>
           <p>Use your project account to access the workbench.</p>
           <Alert>{error}</Alert>
@@ -53,8 +53,8 @@ export default function Login({
           <div className="star">
             <Star size={18} fill="currentColor" />
           </div>
-          <div>Bastrop County, Texas</div>
-          <small>United States Census &nbsp; · &nbsp; 1950</small>
+          <div>United States Census</div>
+          <small>1850–1950</small>
         </div>
       </aside>
     </>

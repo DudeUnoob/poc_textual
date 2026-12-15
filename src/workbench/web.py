@@ -29,7 +29,7 @@ from . import admin, auth, csrf, workspace
 from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db
 from .frontend import FRONTEND, NO_STORE, STATIC, pick, render, renderer
 from .progress import now_iso, progress_data, run_snapshot, update_progress
-from .schema import get_schema
+from .schema import SCHEMAS, get_schema
 from .services import (ManifestLocked, batch_ready, create_export, import_files, lock_manifest,
                        manifest_locked, review_queue_count, review_run_id_for, unlock_manifest,
                        update_page_manifest)
@@ -48,13 +48,14 @@ STREAM_RECHECK_SECONDS = 60.0
 PASSWORD_CHANGE_PATHS = {"/account/password", "/logout"}
 
 
-def extraction_config(total_pages: int, model: str | None = None) -> dict:
+def extraction_config(total_pages: int, model: str | None = None, year: int = 1950) -> dict:
     timestamp = now_iso()
     selected = model or DEFAULT_MODEL
     return {
         **get_provider_config().snapshot(selected),
         "pipeline": pipelines.split(selected)[0],
-        "use_crops": not pipelines.is_catalog_model(selected), "expected_lines": 30,
+        "use_crops": not pipelines.is_catalog_model(selected), "expected_lines": get_schema(year).expected_lines,
+        "census_year": year,
         "n_blocks": 3, "parallelism": 3,
         "progress": {
             "phase": "queued", "message": "Waiting for the local extraction worker",
@@ -237,6 +238,10 @@ def page_or_404(session: Session, page_id: int) -> Page:
 def render_row_crop(image_path: str, line: int, schema, field: str | None = None) -> bytes:
     """Render browser-safe JPEG evidence even when the uploaded file is RGBA PNG data."""
     with Image.open(image_path) as image:
+        if not schema.field_bounds:
+            buffer = BytesIO()
+            image.convert("RGB").save(buffer, format="JPEG", quality=92)
+            return buffer.getvalue()
         width, height = image.size
         top = schema.data_top + (schema.data_bottom - schema.data_top) * (line - 1) / schema.expected_lines
         bottom = schema.data_top + (schema.data_bottom - schema.data_top) * line / schema.expected_lines
@@ -313,7 +318,7 @@ def dashboard(request: Request, tab: str = "mine"):
         if resume and resume["last_page_id"]:
             resume_page = session.scalar(select(Page.page_number).where(Page.id == resume["last_page_id"]))
     return render(request, "dashboard", {
-        "initial": payload, "tab": "all" if tab == "all" else "mine",
+        "years": sorted(SCHEMAS), "initial": payload, "tab": "all" if tab == "all" else "mine",
         "resume_id": resume["batch_id"] if resume else None, "resume_page": resume_page,
         "now": workspace.clock().isoformat(),
     })
@@ -412,6 +417,10 @@ def create_batch(
     ground_truth_sheet: str | None = Form(None), ground_truth_page: str | None = Form(None),
     files: list[UploadFile] = File(...),
 ):
+    for label, value, limit in (("Batch name", name, 200), ("County", county, 120),
+                                ("State", state, 80), ("Enumeration district", enumeration_district, 80)):
+        if not 1 <= len(value.strip()) <= limit:
+            raise HTTPException(status_code=400, detail=f"{label} must contain 1 to {limit} characters.")
     try:
         get_schema(census_year)
     except ValueError as exc:
@@ -617,7 +626,7 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'),
             raise HTTPException(status_code=400, detail=reason)
         total_pages = sum(1 for page in batch.pages if page.kind == "census")
         for index, model in enumerate(selected_models):
-            config = extraction_config(total_pages, model)
+            config = extraction_config(total_pages, model, batch.census_year)
             # Keep the chosen review model first, even when Pearl is selected.
             if len(selected_models) > 1 and pipeline != "both":
                 config["review_model"] = selected_models[0]
@@ -658,6 +667,8 @@ def switch_to_fast_run(run_id: int):
             raise HTTPException(status_code=404, detail="Extraction run not found")
         if run.status not in {"queued", "running", "failed"}:
             raise HTTPException(status_code=400, detail="This run can no longer be switched.")
+        if _batch_or_404(session, run.batch_id).census_year != 1950:
+            raise HTTPException(status_code=400, detail="Fast Gemini extraction supports only 1950.")
         duplicate = session.scalar(select(ExtractionRun).where(
             ExtractionRun.batch_id == run.batch_id,
             ExtractionRun.status.in_({"queued", "running"}),

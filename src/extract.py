@@ -384,15 +384,11 @@ def extract_with_review_data(
     if is_catalog_model(model):
         from portkey_extract import extract as portkey_extract
         from pearl_extract import extract as pearl_extract
-        from paths import SCHEMAS_DIR
+        from workbench.schema import get_schema
         pipeline = split_pipeline(model)[0]
         extractor = pearl_extract if pipeline == PEARL else portkey_extract
         source_pass = 'pearl_two_pass' if pipeline == PEARL else 'portkey_full_page'
-        fields = json.loads((SCHEMAS_DIR / 'columns_by_decade.json').read_text())[str(year)]
-        supported = set(FIELD_TO_GT_COLUMN_1950.values()) | {
-            'Sex', 'Relationship', 'Relation to Head', 'Birthplace',
-            "Father's Birthplace", "Mother's Birthplace"}
-        fields = [f for f in fields if f in supported and f != 'Line Number']
+        fields = get_schema(year).fields
         payload = (extractor(image_path, year, fields, model, event_callback=event_callback)
                    if event_callback else extractor(image_path, year, fields, model))
         confidences = {r['line_number']: r['fields'] for r in payload['confidence']}
@@ -420,6 +416,8 @@ def extract_with_review_data(
             diagnostics.update({k: payload.get(k) for k in (
                 'pearl_htr_transcript', 'pearl_corrected_transcript', 'pearl_line_numbers', 'pearl_deviations')})
         return payload['records'], diagnostics, candidates
+    if year != 1950:
+        raise ValueError("Earlier census years require a Portkey catalog model.")
     if client is None and strategy != "row_blocks":
         client = get_client()
     system_prompt, user_prompt = load_prompt(year)

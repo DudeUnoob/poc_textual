@@ -46,8 +46,11 @@ They cannot authorize a different model's predictions. A future model-scoped,
 held-out calibration policy must be implemented before enabling that behavior.
 The legacy Gemini fast-switch route is not exposed by the analyst workflow.
 
-The browser review UI supports 1950 only because its evidence crops and field
-schema are specific to that form. The benchmark CLI supports verified line-keyed
+The browser supports decennial population schedules from 1850 through 1950.
+Deploy the web and worker images together with `schemas/columns_by_decade.json`.
+Existing batches already store the year and location. Earlier scans use full-page
+evidence, and 1890 has only core fields with no project benchmark.
+The benchmark CLI supports verified line-keyed
 comparisons across decades; 1860 requires separate household alignment. See
 [the workflow](../PORTKEY_WORKFLOW.md) and [the reading guide](WORKBOOK_GUIDE.md).
 

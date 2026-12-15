@@ -509,3 +509,17 @@ def test_next_pages_and_claim_data_only_expose_display_fields(app, clock):
     missing = reviewer.get("/batches/999999999", headers={"accept": "text/html"})
     assert missing.status_code == 404 and "Batch not found" in missing.text
     assert reviewer.get("/batches/999999999").json() == {"detail": "Batch not found"}
+
+def test_census_import_scope_and_validation(app):
+    client, _ = _client(app)
+    body = BytesIO()
+    Image.new("RGB", (20, 20), "white").save(body, "JPEG")
+    files = [("files", ("sheet_01.jpg", body.getvalue(), "image/jpeg"))]
+    scope = {"name": "Township 1920", "county": "Bastrop", "state": "Texas",
+             "census_year": "1920", "enumeration_district": "0018"}
+    for invalid in ({"census_year": "1921"}, {"state": " "}, {"county": "a" * 121}):
+        assert client.post("/batches", data={**scope, **invalid}, files=files).status_code == 400
+    result = client.post("/batches", data=scope, files=files)
+    assert result.status_code == 200 and "1920" in result.text and "0018" in result.text
+    dashboard = client.get("/").text
+    assert "Township 1920" in dashboard and "Texas" in dashboard and "0018" in dashboard

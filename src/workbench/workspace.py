@@ -208,6 +208,7 @@ class BatchSummary:
     batch_id: int
     name: str
     county: str
+    state: str
     census_year: int
     enumeration_district: str
     status: str                # "extracting" | "in_review" | "reviewed" | "not_started"
@@ -865,7 +866,7 @@ def _summaries(s: Session, user: User) -> tuple[list[BatchSummary], dict[int, Ba
         batch_counts = counts.get(batch.id, {"rows_total": 0, "rows_left": 0, "deferred": 0})
         member = members.get(batch.id)
         summaries.append(BatchSummary(
-            batch_id=batch.id, name=batch.name, county=batch.county, census_year=batch.census_year,
+            batch_id=batch.id, name=batch.name, county=batch.county, state=batch.state, census_year=batch.census_year,
             enumeration_district=batch.enumeration_district,
             status=_status(run_status.get(batch.id), batch_counts), review_run_id=batch.review_run_id,
             rows_total=batch_counts["rows_total"],

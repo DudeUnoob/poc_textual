@@ -91,7 +91,7 @@ def _marked_pass(model, system, content, marker, max_tokens, event_callback, sou
 
 def _structure_prompt(year, schema):
     return (
-        f'Below is a plain-text transcription of a {year} Bastrop County, Texas population census page. '
+        f'Below is a plain-text transcription of a {year} U.S. population census page. '
         'You cannot see the page. Convert ONLY what the transcription states into JSON: '
         '{"line_numbers":"transcribed" or "inferred","records":[ROW,...]}. Each ROW must have exactly these keys: ' + json.dumps(schema) + '. '
         'Copy values character for character from the transcription; do not correct spelling, expand '

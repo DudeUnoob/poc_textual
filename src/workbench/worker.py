@@ -15,6 +15,7 @@ from .config import RUNS_DIR, ensure_directories
 from .db import ExtractionRun, FieldCandidate, Page, SessionLocal, engine
 from .migrations import wait_for_head
 from .progress import classify_failure, progress_data, update_progress
+from .schema import get_schema
 from .services import persist_extraction
 
 
@@ -119,7 +120,7 @@ def process_next_run() -> bool:
                     page.stored_path, page.batch.census_year, model=model,
                     event_callback=on_extraction_event,
                     use_crops=bool((run.config or {}).get("use_crops", True)),
-                    expected_lines=int((run.config or {}).get("expected_lines", 30)),
+                    expected_lines=get_schema(page.batch.census_year).expected_lines,
                     strategy=(run.config or {}).get("strategy", "adaptive_full_page"),
                     n_blocks=int((run.config or {}).get("n_blocks", 3)),
                     parallelism=int((run.config or {}).get("parallelism", 3)),

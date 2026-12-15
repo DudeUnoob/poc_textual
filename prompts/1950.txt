@@ -1,5 +1,5 @@
 This is a page from the 1950 U.S. Census of Population and Housing (Form P1).
-State: Texas, County: Bastrop. Enumeration District: {ED}.
+Use the location and enumeration district printed on the scan.
 
 CRITICAL FORM LAYOUT — read carefully:
 - The printed LINE NUMBER (1–30) is in the far-left margin. Match each JSON record to THAT number exactly.

@@ -316,6 +316,14 @@ details[open] > summary {
   border-bottom: 1px solid var(--line);
   margin-top: 22px;
 }
+.batch-filters {
+  margin: 18px 0;
+  align-items: end;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+.batch-filters select {
+  width: 100%;
+}
 .tabs span {
   background: #e7ede5;
   color: #355849;

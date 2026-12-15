@@ -63,7 +63,7 @@ def extract(image_path, year, fields, model=DEFAULT_MODEL, event_callback=None):
     image.save(buf, format='JPEG', quality=95)
     schema = {field: None for field in ['Line Number', *fields]}
     prompt = (
-        f'Transcribe this {year} Bastrop County, Texas population census page. '
+        f'Transcribe this {year} U.S. population census page. '
         'Return JSON only: {"records":[{"values":ROW,"confidence":CONFIDENCE,"confidence_probability":PROBABILITIES}]}. '
         f'ROW must have exactly these keys: {json.dumps(schema)}. '
         'CONFIDENCE maps every field name to high, medium, low, or unknown. '
@@ -73,7 +73,7 @@ def extract(image_path, year, fields, model=DEFAULT_MODEL, event_callback=None):
         'Do not base confidence on how historically plausible a value sounds. '
         'These labels describe handwriting certainty, not calibrated probabilities. '
         'Read every occupied printed line; preserve its printed Line Number. '
-        'Do not renumber lines or invent missing people. Use null for blank or illegible cells. '
+        'If no numbers are printed, number rows in visible order starting at 1. Never invent people. Use null for blank or illegible cells. '
         'Transcribe literal race codes; do not infer race or ethnicity from names. '
         'Resolve only explicit ditto marks from the preceding visible row. '
         'Do not fill blank cells merely because a prior row has a value. '

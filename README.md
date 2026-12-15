@@ -1,6 +1,6 @@
-# Census OCR proof of concept
+# Census review workbench
 
-Read handwritten Bastrop County census scans through Portkey, retain model
+Read handwritten U.S. population census scans through Portkey, retain model
 confidence and raw text, compare drafts against manually cleaned records, and
 review every unresolved field before export.
 
@@ -21,7 +21,11 @@ docker compose config --quiet
 docker compose up --build -d
 ```
 
-Open http://127.0.0.1:8000. Import a folder of authorized 1950 scans, confirm page
+Open http://127.0.0.1:8000. Use **My batches** or **All batches** and filter
+by census year, state, county, district and batch. To import a new batch, choose
+a census decade from 1850 through 1950. Enter a state, county and enumeration
+district or precinct, or select an existing suggestion. Keep one location and
+year per batch. Import a folder of authorized scans, confirm page
 order, and identify covers. Choose **Anthropic**, **OpenAI**, or **Both** when
 starting extraction. Both performs an independent read with each model; it does
 not silently replace one provider with another. Use **Compare model drafts** to
@@ -62,7 +66,12 @@ The ground-test CLI takes the same choice:
 `python scripts/census_ground_test.py prepare ... --pipeline default|pearl|both`.
 `PEARL_MAX_OUTPUT_TOKENS` sets Pearl's per-pass output allowance.
 
-The browser's evidence crops and review schema currently support 1950 only.
+Both catalog pipelines use the same decade-specific population fields for
+extraction, review and export. The audit includes the location and batch name.
+Earlier schedules show the full scan with the line number for reference.
+Only 1950 has calibrated row crops. The 1890 option uses a limited population
+schema because there is no cleaned 1890 workbook in this project. Separate
+slave schedules are outside this workflow. Legacy Gemini supports 1950 only.
 Cross-decade ground-truth tests use the benchmark CLI below. Portkey predictions
 remain subject to human review; Gemini calibration bands cannot authorize them
 for automatic acceptance. Existing Gemini runs and the explicit legacy CLI mode

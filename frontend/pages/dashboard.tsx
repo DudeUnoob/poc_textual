@@ -15,6 +15,8 @@ type Summary = Counts & {
   name: string;
   status: keyof typeof labels;
   county: string;
+  state: string;
+  census_year: number;
   enumeration_district: string;
   uploaded_by_me: boolean;
   uploader_email?: string;
@@ -28,6 +30,7 @@ type Summary = Counts & {
 };
 type Props = {
   initial: { batches: Summary[]; mine: number[] };
+  years: number[];
   tab: string;
   resume_id?: number;
   resume_page?: number;
@@ -68,7 +71,7 @@ function BatchCard({ b, hint }: { b: Summary; hint?: string }) {
       </div>
       <p className="line">
         <MapPin />
-        {b.county} · ED {b.enumeration_district}
+        {b.census_year} · {b.county}, {b.state} · ED {b.enumeration_district}
       </p>
       <small>
         {b.uploaded_by_me
@@ -117,7 +120,29 @@ function BatchCard({ b, hint }: { b: Summary; hint?: string }) {
     </article>
   );
 }
-function ImportPanel({ empty }: { empty: boolean }) {
+const dimensions = [
+  ["census_year", "Year"],
+  ["state", "State"],
+  ["county", "County"],
+  ["enumeration_district", "District"],
+  ["batch_id", "Batch"],
+] as const;
+type Dimension = (typeof dimensions)[number][0];
+
+function ImportPanel({
+  empty,
+  years,
+  batches,
+}: {
+  empty: boolean;
+  years: number[];
+  batches: Summary[];
+}) {
+  const [year, setYear] = useState("1950");
+  const [state, setState] = useState("");
+  const [county, setCounty] = useState("");
+  const local = batches.filter((b) => b.state === state);
+  const districts = local.filter((b) => b.county === county && String(b.census_year) === year);
   const [folder, setFolder] = useState("");
   return (
     <details className="panel import" open={empty}>
@@ -126,30 +151,77 @@ function ImportPanel({ empty }: { empty: boolean }) {
         {empty ? "Import your first scan batch" : "Import another batch"}
       </summary>
       <p>
-        Choose a folder of authorized census images. You’ll confirm page order and mark covers before
-        extraction.
+        Choose a folder of authorized census images. You’ll confirm page order and mark covers
+        before extraction.
       </p>
       <form method="post" action="/batches" encType="multipart/form-data" className="grid">
         <Token />
         <label>
           Batch name
-          <input name="name" placeholder="Bastrop ED 11-1" required />
-        </label>
-        <label>
-          Enumeration district
-          <input name="enumeration_district" placeholder="11-1" required />
+          <input name="name" maxLength={200} placeholder="Bastrop ED 11-1" required />
         </label>
         <label>
           Census year
-          <input name="census_year" type="number" min="1950" max="1950" defaultValue="1950" required />
-        </label>
-        <label>
-          County
-          <input name="county" defaultValue="Bastrop" required />
+          <select
+            name="census_year"
+            value={year}
+            onChange={(e) => setYear(e.target.value)}
+            required
+          >
+            {years.map((y) => (
+              <option key={y}>{y}</option>
+            ))}
+          </select>
+          {year === "1890" && (
+            <small>Core population fields only. No project ground truth for 1890.</small>
+          )}
         </label>
         <label>
           State
-          <input name="state" defaultValue="Texas" required />
+          <input
+            name="state"
+            list="states"
+            maxLength={80}
+            placeholder="Texas"
+            required
+            onChange={(e) => setState(e.target.value)}
+          />
+          <datalist id="states">
+            {[...new Set(batches.map((b) => b.state))].sort().map((s) => (
+              <option key={s} value={s} />
+            ))}
+          </datalist>
+        </label>
+        <label>
+          County
+          <input
+            name="county"
+            list="counties"
+            maxLength={120}
+            placeholder="Bastrop"
+            required
+            onChange={(e) => setCounty(e.target.value)}
+          />
+          <datalist id="counties">
+            {[...new Set(local.map((b) => b.county))].sort().map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
+        </label>
+        <label>
+          Enumeration district
+          <input
+            name="enumeration_district"
+            list="districts"
+            maxLength={80}
+            placeholder="District or precinct"
+            required
+          />
+          <datalist id="districts">
+            {[...new Set(districts.map((b) => b.enumeration_district))].sort().map((d) => (
+              <option key={d} value={d} />
+            ))}
+          </datalist>
         </label>
         <label>
           Source reference <small>(optional)</small>
@@ -206,15 +278,19 @@ function ImportPanel({ empty }: { empty: boolean }) {
     </details>
   );
 }
-export default function Dashboard({ initial, tab, resume_id, resume_page, now }: Props) {
+export default function Dashboard({ initial, years, tab, resume_id, resume_page, now }: Props) {
   const { data, status } = useStream("/stream", initial),
     { user } = useSession();
   const ids = new Set(data.mine),
     mine = data.batches
       .filter((b) => ids.has(b.batch_id))
       .sort((a, b) => (b.last_active_at || "").localeCompare(a.last_active_at || ""));
-  const shown = tab === "mine" ? mine : data.batches;
-  const resume = mine.find((b) => b.status === "in_review" && b.rows_left);
+  const [filters, setFilters] = useState<Partial<Record<Dimension, string>>>({});
+  const available = tab === "mine" ? mine : data.batches;
+  const matches = (b: Summary, until = dimensions.length as number) =>
+    dimensions.slice(0, until).every(([key]) => !filters[key] || String(b[key]) === filters[key]);
+  const shown = available.filter((b) => matches(b));
+  const resume = mine.find((b) => matches(b) && b.status === "in_review" && b.rows_left);
   const others = resume?.present.filter((email) => email !== user.email);
   const originals = new Map(initial.batches.map((b) => [b.batch_id, b]));
   return (
@@ -222,7 +298,7 @@ export default function Dashboard({ initial, tab, resume_id, resume_page, now }:
       <Title>Scan batches</Title>
       <div className="split">
         <div>
-          <div className="kicker">1950 Census Pilot</div>
+          <div className="kicker">U.S. Census · 1850–1950</div>
           <h1>Scan batches</h1>
         </div>
         <Live status={status} />
@@ -259,7 +335,50 @@ export default function Dashboard({ initial, tab, resume_id, resume_page, now }:
               All batches <span>{data.batches.length}</span>
             </a>
           </nav>
-          {!shown.length && (
+          {available.length > 0 && (
+            <div className="grid batch-filters" role="group" aria-label="Filter batches">
+              {dimensions.map(([key, label], index) => {
+                const options = new Map(
+                  available
+                    .filter((b) => matches(b, index))
+                    .map(
+                      (b) =>
+                        [
+                          String(b[key]),
+                          key === "batch_id" ? b.name + " (#" + b.batch_id + ")" : String(b[key]),
+                        ] as const,
+                    ),
+                );
+                return (
+                  <label key={key}>
+                    {label}
+                    <select
+                      value={filters[key] || ""}
+                      onChange={(e) => {
+                        const next = { ...filters, [key]: e.target.value };
+                        for (const [child] of dimensions.slice(index + 1)) delete next[child];
+                        setFilters(next);
+                      }}
+                    >
+                      <option value="">All</option>
+                      {[...options]
+                        .sort((a, b) => a[1].localeCompare(b[1], "en", { numeric: true }))
+                        .map(([id, name]) => (
+                          <option key={id} value={id}>
+                            {name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                );
+              })}
+              <button type="button" className="secondary" onClick={() => setFilters({})}>
+                Clear filters
+              </button>
+            </div>
+          )}
+          {!!available.length && !shown.length && <p>No batches match these filters.</p>}
+          {!available.length && (
             <div className="panel empty">
               <Files />
               <p>You haven’t uploaded or reviewed a batch yet.</p>
@@ -280,7 +399,7 @@ export default function Dashboard({ initial, tab, resume_id, resume_page, now }:
           </div>
         </>
       )}
-      <ImportPanel empty={!initial.batches.length} />
+      <ImportPanel years={years} batches={data.batches} empty={!initial.batches.length} />
     </>
   );
 }

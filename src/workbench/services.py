@@ -14,7 +14,6 @@ from sqlalchemy import and_, case, delete, exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload
 
-from models import FIELD_TO_GT_COLUMN_1950
 from pipelines import is_catalog_model
 from validate import validate_records
 
@@ -172,7 +171,7 @@ def priority_for(candidate: dict, warnings: list[str], year: int) -> int:
     value = candidate.get("normalized_value")
     if value in (None, "") or candidate.get("row_legibility") == "illegible":
         return 0
-    if candidate["field"] in {"Race", "Gender"}:
+    if candidate["field"] in {"Race", "Gender", "Sex"}:
         return 1
     if warnings:
         return 2
@@ -521,6 +520,8 @@ def _write_export_files(session: Session, batch: Batch, version: int, target: Pa
         target / "reviewed_records.csv", index=False)
     _write_literal_xlsx(target / "reviewed_records.xlsx", rows)
     (target / "reviewed_records.json").write_text(json.dumps(rows, indent=2, default=str))
-    summary = {"batch_id": batch.id, "extraction_run_id": review_run_id, "version": version, "created_at": datetime.utcnow().isoformat(), "rows": len(rows), "unresolved_fields": unresolved, "schema_year": batch.census_year}
+    summary = {"batch_id": batch.id, "extraction_run_id": review_run_id, "version": version, "created_at": datetime.utcnow().isoformat(), "rows": len(rows), "unresolved_fields": unresolved, "schema_year": batch.census_year,
+               "batch_name": batch.name, "state": batch.state, "county": batch.county,
+               "enumeration_district": batch.enumeration_district}
     (target / "audit.json").write_text(json.dumps({"summary": summary, "fields": audit}, indent=2, default=str))
     return summary
