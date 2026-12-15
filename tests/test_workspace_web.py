@@ -382,13 +382,13 @@ def test_manifest_unlock_is_admin_only_and_audited(app, clock):
     _claim(reviewer, batch_id, "t")  # the first claim pins the run and locks the manifest
     page = reviewer.get(f"/batches/{batch_id}").text
     assert "Locked: review has started" in page and "Unlock page manifest" not in page
-    assert reviewer.post(f"/pages/{page_id}/manifest", data={"page_number": "2", "kind": "census"}).status_code == 409
+    assert reviewer.post(f"/batches/{batch_id}/pages/{page_id}/manifest", data={"page_number": "2", "kind": "census"}).status_code == 409
     assert reviewer.post(f"/batches/{batch_id}/manifest/unlock").status_code == 403
     admin, _ = _client(app, role="admin")
     assert "Unlock page manifest" in admin.get(f"/batches/{batch_id}").text
     assert admin.post(f"/batches/{batch_id}/manifest/unlock", follow_redirects=False).status_code == 303
     assert len(_audit("manifest_unlocked", f"batch:{batch_id}")) == 1
-    assert reviewer.post(f"/pages/{page_id}/manifest", data={"page_number": "2", "kind": "census"},
+    assert reviewer.post(f"/batches/{batch_id}/pages/{page_id}/manifest", data={"page_number": "2", "kind": "census"},
                          follow_redirects=False).status_code == 303
 
 
@@ -416,7 +416,7 @@ def test_manifest_confirm_answers_scripts_with_json_and_forms_with_a_redirect(ap
     page_id = _pending_page(batch_id)
     reviewer, _ = _client(app)
     as_script = {"Accept": "application/json"}
-    confirm = f"/pages/{page_id}/manifest"
+    confirm = f"/batches/{batch_id}/pages/{page_id}/manifest"
 
     refusals = {"": "Census pages require a positive physical page number.",
                 "0": "Census pages require a positive physical page number.",

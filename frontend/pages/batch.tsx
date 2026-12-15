@@ -64,7 +64,7 @@ export default function BatchPage(props: Props) {
       <div className="split heading">
         <div>
           <div className="kicker">
-            {b.census_year} · ED {b.enumeration_district}
+            {b.census_year} · ED {b.enumeration_district} · Batch #{b.id}
           </div>
           <h1>{b.name}</h1>
           <p>

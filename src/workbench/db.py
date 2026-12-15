@@ -7,6 +7,7 @@ from typing import Generator, Iterator
 from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text,
                         create_engine, event)
 from sqlalchemy.engine import Engine
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 from .config import DATABASE_URL, ensure_directories
@@ -16,9 +17,31 @@ class Base(DeclarativeBase):
     pass
 
 
+class IdentityCounter(Base):
+    """A durable high-water mark independent of the lifetime of any draft."""
+    __tablename__ = "identity_counter"
+    key: Mapped[str] = mapped_column(primary_key=True)
+    last_id: Mapped[int] = mapped_column(Integer)
+
+
+def next_identity(context):
+    # One atomic increment per inserted object, even for a multi-row flush.
+    stmt = sqlite_insert(IdentityCounter).values(key="workbench", last_id=1_000_000_001)
+    return context.connection.scalar(stmt.on_conflict_do_update(
+        index_elements=[IdentityCounter.key], set_={"last_id": IdentityCounter.last_id + 1}
+    ).returning(IdentityCounter.last_id))
+
+
+class PendingRemoval(Base):
+    """Committed with a deletion. Interrupted cleanup is retried on startup."""
+    __tablename__ = "pending_removals"
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    object_id: Mapped[int] = mapped_column(primary_key=True)
+
+
 class Batch(Base):
     __tablename__ = "batches"
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True, default=next_identity)
     name: Mapped[str] = mapped_column(String(200))
     county: Mapped[str] = mapped_column(String(120))
     state: Mapped[str] = mapped_column(String(80))
@@ -42,7 +65,7 @@ class Batch(Base):
 
 class Page(Base):
     __tablename__ = "pages"
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True, default=next_identity)
     batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
     original_filename: Mapped[str] = mapped_column(String(300))
     stored_path: Mapped[str] = mapped_column(Text)
@@ -58,7 +81,7 @@ class Page(Base):
 
 class ExtractionRun(Base):
     __tablename__ = "extraction_runs"
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True, default=next_identity)
     batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     model: Mapped[str] = mapped_column(String(200))
@@ -72,7 +95,7 @@ class ExtractionRun(Base):
 
 class FieldCandidate(Base):
     __tablename__ = "field_candidates"
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True, default=next_identity)
     run_id: Mapped[int] = mapped_column(ForeignKey("extraction_runs.id"), index=True)
     page_id: Mapped[int] = mapped_column(ForeignKey("pages.id"), index=True)
     line_number: Mapped[int] = mapped_column(Integer, index=True)
@@ -195,7 +218,7 @@ class AuditEvent(Base):
 
 class Export(Base):
     __tablename__ = "exports"
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True, default=next_identity)
     batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
     version: Mapped[int] = mapped_column(Integer)
     directory: Mapped[str] = mapped_column(Text)
@@ -212,8 +235,9 @@ WRITE_TX_OPTION = "workbench_write_tx"
 def _sqlite_connect(dbapi_connection, _record) -> None:
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA synchronous=FULL")
     cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.execute("PRAGMA busy_timeout=5000")
+    cursor.execute("PRAGMA busy_timeout=30000")
     cursor.close()
 
 

@@ -35,11 +35,17 @@ def main():
             batch.name = "Bastrop Township"
             user = session.scalar(select(User).where(User.email == email))
             record_upload(session, batch=batch, user=user)
-            session.get(Page, page_id).stored_path = str(scan)
+            from workbench.services import STORAGE_DIR, sha256_file
+            stored = STORAGE_DIR / f"batch_{batch_id}" / scan.name
+            stored.parent.mkdir()
+            shutil.copyfile(scan, stored)
+            page = session.get(Page, page_id)
+            page.stored_path, page.sha256 = str(stored), sha256_file(stored)
             session.commit()
         # One batch per manifest test, so saves in one test never change another's counts.
         manifest_batches = {name: _manifest_batch(confirmed_through=39 if name == "deep" else 0)
                             for name in ("place", "deep", "invalid", "dropped", "during", "reveal", "nojs", "range")}
+        manifest_batches["golden"] = batch_id
         try:
             asyncio.run(run_browser(ROOT, uploads, manifest_batches))
         finally:

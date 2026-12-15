@@ -247,7 +247,7 @@ export function Manifest({
                     {p.import_error ? (
                       p.original_filename
                     ) : (
-                      <a href={"/pages/" + p.id + "/image"} target="_blank" rel="noreferrer">
+                      <a href={"/batches/" + batch.id + "/pages/" + p.id + "/image"} target="_blank" rel="noreferrer">
                         {p.original_filename}
                       </a>
                     )}
@@ -258,7 +258,7 @@ export function Manifest({
                   <td>
                     <form
                       method="post"
-                      action={"/pages/" + p.id + "/manifest"}
+                      action={"/batches/" + batch.id + "/pages/" + p.id + "/manifest"}
                       onSubmit={(e) => void save(e, index)}
                       onChange={(e) => {
                         // Read the form now: React clears currentTarget before the updater runs.
@@ -320,7 +320,7 @@ export function Manifest({
                     {p.import_error ? (
                       <>
                         <span className="danger">{p.import_error}</span>
-                        <Post to={"/pages/" + p.id + "/remove-error"}>
+                        <Post to={"/batches/" + batch.id + "/pages/" + p.id + "/remove-error"}>
                           <button className="secondary">Remove rejected file</button>
                         </Post>
                       </>

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import csv
+import os
 import hashlib
 import json
 import re
 import shutil
-import uuid
 import logging
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -22,7 +22,7 @@ from validate import validate_records
 from .config import (EXPORTS_DIR, MIN_CALIBRATION_SAMPLES, PRECISION_TARGET,
                      RUNS_DIR, SAMPLE_RATE, STORAGE_DIR)
 from .db import (AuditEvent, Batch, BatchMember, CalibrationBand, Export, ExtractionRun, FieldCandidate,
-                 Page, ReviewDecision, ReviewLease, User, write_tx)
+                 Page, PendingRemoval, ReviewDecision, ReviewLease, User, write_tx)
 from .schema import get_schema
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
@@ -51,37 +51,75 @@ def can_delete_draft(session: Session, batch: Batch, actor: User) -> bool:
 
 
 def delete_draft(session: Session, batch_id: int, actor: User, created_at: str):
-    """Stage only managed directories while holding the write lock, then purge after commit."""
-    staged = []
-    try:
-        with write_tx(session):
-            batch = session.get(Batch, batch_id)
-            if not batch:
-                raise LookupError("Batch not found")
-            if batch.created_at.isoformat() != created_at or not can_delete_draft(session, batch, actor):
-                raise ValueError("Only the uploader or an admin can delete an inactive, unreviewed draft without exports.")
-            run_ids = list(session.scalars(select(ExtractionRun.id).where(ExtractionRun.batch_id == batch_id)))
-            record_audit(session, actor=actor, action="draft_deleted", target=f"batch:{batch_id}",
-                         before={"name": batch.name, "created_at": created_at, "runs": run_ids})
-            session.execute(delete(BatchMember).where(BatchMember.batch_id == batch_id))
-            session.execute(delete(FieldCandidate).where(FieldCandidate.run_id.in_(run_ids)))
-            session.execute(delete(ExtractionRun).where(ExtractionRun.batch_id == batch_id))
-            session.delete(batch)
-            session.flush()
-            for directory in [STORAGE_DIR / f"batch_{batch_id}", *(RUNS_DIR / f"run_{i}" for i in run_ids)]:
-                if directory.is_dir() and not directory.is_symlink():
-                    trash = directory.with_name(f".deleted-{uuid.uuid4().hex}")
-                    directory.rename(trash)
-                    staged.append((directory, trash))
-    except Exception:
-        for directory, trash in staged:
-            trash.rename(directory)
-        raise
-    for _, trash in staged:
+    """Commit the removal and its filesystem cleanup request together."""
+    with write_tx(session):
+        batch = session.get(Batch, batch_id)
+        if not batch:
+            raise LookupError("Batch not found")
+        if batch.created_at.isoformat() != created_at or not can_delete_draft(session, batch, actor):
+            raise ValueError("Only the uploader or an admin can delete an inactive, unreviewed draft without exports.")
+        run_ids = list(session.scalars(select(ExtractionRun.id).where(ExtractionRun.batch_id == batch_id)))
+        record_audit(session, actor=actor, action="draft_deleted", target=f"batch:{batch_id}",
+                     before={"name": batch.name, "created_at": created_at, "runs": run_ids})
+        session.add(PendingRemoval(kind="batch", object_id=batch_id))
+        session.add_all(PendingRemoval(kind="run", object_id=i) for i in run_ids)
+        session.execute(delete(BatchMember).where(BatchMember.batch_id == batch_id))
+        session.execute(delete(FieldCandidate).where(FieldCandidate.run_id.in_(run_ids)))
+        session.execute(delete(ExtractionRun).where(ExtractionRun.batch_id == batch_id))
+        session.delete(batch)
+    recover_storage(session)
+
+
+def sync_directory(directory: Path):
+    """Persist directory entries on the Linux deployment."""
+    if os.name != "nt":
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            shutil.rmtree(trash)
-        except OSError:
-            logging.exception("Could not purge deleted draft directory %s", trash)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def recover_storage(session: Session):
+    """Serialize with import and deletion. Only remove marked, unreferenced directories."""
+    with write_tx(session):
+        for marker in STORAGE_DIR.glob("batch_*/.uploading"):
+            match = re.fullmatch(r"batch_(\d+)", marker.parent.name)
+            if not match or marker.parent.is_symlink():
+                continue
+            try:
+                if session.get(Batch, int(match[1])) is None:
+                    shutil.rmtree(marker.parent)
+                    sync_directory(STORAGE_DIR)
+                else:
+                    marker.unlink()
+            except OSError:
+                logging.exception("Upload cleanup will retry for %s", marker.parent)
+        for job in session.scalars(select(PendingRemoval)):
+            root, model = {"batch": (STORAGE_DIR, Batch), "run": (RUNS_DIR, ExtractionRun)}[job.kind]
+            directory = root / f"{job.kind}_{job.object_id}"
+            if session.get(model, job.object_id) is not None or directory.is_symlink():
+                logging.error("Refusing to purge live or linked directory %s", directory)
+                continue
+            try:
+                if directory.exists():
+                    shutil.rmtree(directory)
+                sync_directory(root)
+                session.delete(job)
+            except OSError:
+                logging.exception("Deletion will retry for %s", directory)
+
+
+def verified_scan(page: Page) -> bytes:
+    """Check ownership and the upload fingerprint before display or transcription."""
+    path = Path(page.stored_path)
+    owner = STORAGE_DIR / f"batch_{page.batch_id}"
+    if page.import_error or path.parent != owner or owner.is_symlink() or path.is_symlink():
+        raise ValueError("Scan storage does not belong to this batch.")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != page.sha256:
+        raise ValueError("Scan checksum differs from the original upload.")
+    return data
 
 
 def parse_image_hint(filename: str) -> tuple[int | None, str]:
@@ -104,7 +142,13 @@ def import_files(session: Session, batch: Batch, uploads: list) -> list[Page]:
     """Copy uploads into immutable local storage and create confirmable pages."""
     stored_pages: list[Page] = []
     batch_dir = STORAGE_DIR / f"batch_{batch.id}"
+    # The caller holds the write lock until all files and references are committed.
     batch_dir.mkdir(parents=True, exist_ok=True)
+    if batch_dir.is_symlink() or any(batch_dir.iterdir()):
+        raise ValueError("Batch storage is already in use.")
+    (batch_dir / ".uploading").touch(exist_ok=False)
+    sync_directory(batch_dir)
+    sync_directory(STORAGE_DIR)
     seen_hashes = {p.sha256 for p in batch.pages}
     for sequence, upload in enumerate(uploads, start=1):
         filename = Path(upload.filename or "").name
@@ -115,8 +159,10 @@ def import_files(session: Session, batch: Batch, uploads: list) -> list[Page]:
             stored_pages.append(page)
             continue
         destination = batch_dir / f"{sequence:04d}_{filename}"
-        with destination.open("wb") as fh:
+        with destination.open("xb") as fh:
             shutil.copyfileobj(upload.file, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
         digest = sha256_file(destination)
         hint, kind = parse_image_hint(filename)
         if digest in seen_hashes:
@@ -130,6 +176,7 @@ def import_files(session: Session, batch: Batch, uploads: list) -> list[Page]:
             )
         session.add(page)
         stored_pages.append(page)
+    sync_directory(batch_dir)
     session.flush()
     return stored_pages
 
@@ -252,6 +299,8 @@ def deterministic_sample(page_id: int, line: int, field: str) -> bool:
 
 def persist_extraction(session: Session, run: ExtractionRun, page: Page, payload: dict) -> None:
     """Persist a run payload without overwriting an earlier draft or decision."""
+    if run.batch_id != page.batch_id:
+        raise ValueError("Cannot save extraction from another batch.")
     year = page.batch.census_year
     records = payload["records"]
     warnings_by_line = {
@@ -524,10 +573,19 @@ def create_export(session: Session, batch: Batch) -> Export:
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
+        # Keep the review source and its decisions in one SQLite read snapshot.
+        session.connection().exec_driver_sql("BEGIN")
+        session.refresh(batch)
         summary = _write_export_files(session, batch, version, staging, _canonical_value)
         if final.exists():  # left by an older build that crashed before recording its row
             final.rename(final.with_name(f"{final.name}.orphan-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"))
+        for artifact in staging.iterdir():
+            with artifact.open("rb+") as handle:
+                os.fsync(handle.fileno())
+        sync_directory(staging)
         staging.rename(final)
+        sync_directory(final.parent)
+        sync_directory(EXPORTS_DIR)
         if session.in_transaction():
             session.rollback()
         with write_tx(session):
@@ -559,7 +617,7 @@ def _write_export_files(session: Session, batch: Batch, version: int, target: Pa
             by_line[candidate.line_number][candidate.field_name] = value
             decisions = sorted(candidate.decisions, key=lambda d: (d.based_on_version, d.id))
             audit.append({
-                "run_id": candidate.run_id, "page_id": page.id, "page_number": page.page_number, "source_image": page.original_filename,
+                "batch_id": batch.id, "sha256": page.sha256, "run_id": candidate.run_id, "page_id": page.id, "page_number": page.page_number, "source_image": page.original_filename,
                 "line_number": candidate.line_number, "field": candidate.field_name,
                 "raw_value": candidate.raw_value, "ai_normalized_value": candidate.normalized_value,
                 "canonical_value": value, "status": candidate.status, "confidence": candidate.model_confidence,

@@ -121,6 +121,37 @@ def _step_batch_members_backfill(conn: Connection) -> None:
                "at": created_at})
 
 
+def _step_identities(conn: Connection) -> None:
+    # Leave the old small-number namespace behind, including URLs for deleted rows.
+    tables = ("batches", "pages", "extraction_runs", "exports", "field_candidates")
+    floor = max([1_000_000_000] + [
+        conn.scalar(text(f"SELECT max(id) FROM {table}")) or 0 for table in tables])
+    conn.execute(text("INSERT INTO identity_counter (key, last_id) VALUES ('workbench', :floor) "
+                      "ON CONFLICT(key) DO UPDATE SET last_id=max(last_id, excluded.last_id)"),
+                 {"floor": floor})
+
+
+def _step_batch_constraints(conn: Connection) -> None:
+    # A foreign key on each column alone cannot enforce a shared parent.
+    page = "(SELECT batch_id FROM pages WHERE id=NEW.page_id)"
+    run = "(SELECT batch_id FROM extraction_runs WHERE id=NEW.run_id)"
+    checks = {
+        "field_candidates": ("page_id, run_id", f"{page} != {run}"),
+        "review_leases": ("batch_id, page_id, run_id", f"{page} != NEW.batch_id OR {run} != NEW.batch_id"),
+        "batches": ("review_run_id", "(SELECT batch_id FROM extraction_runs WHERE id=NEW.review_run_id) != NEW.id"),
+        "batch_members": ("batch_id, last_page_id", "(SELECT batch_id FROM pages WHERE id=NEW.last_page_id) != NEW.batch_id"),
+    }
+    for table, (columns, mismatch) in checks.items():
+        for action, verb in (("insert", "INSERT"), ("update", f"UPDATE OF {columns}")):
+            conn.exec_driver_sql(
+                f"CREATE TRIGGER IF NOT EXISTS {table}_scope_{action} BEFORE {verb} ON {table} "
+                f"WHEN {mismatch} BEGIN SELECT RAISE(ABORT, 'cross-batch reference'); END")
+    for table in ("pages", "extraction_runs"):
+        conn.exec_driver_sql(
+            f"CREATE TRIGGER IF NOT EXISTS {table}_owner BEFORE UPDATE OF batch_id ON {table} "
+            "WHEN NEW.batch_id != OLD.batch_id BEGIN SELECT RAISE(ABORT, 'immutable batch owner'); END")
+
+
 STEPS: list[tuple[str, Callable[[Connection], None]]] = [
     ("0001_shared_workspace_columns", _step_feature_columns),
     ("0002_unique_indexes", _step_unique_indexes),
@@ -128,6 +159,8 @@ STEPS: list[tuple[str, Callable[[Connection], None]]] = [
     ("0004_decision_versions", _step_decision_versions),
     ("0005_review_run_backfill", _step_review_run_backfill),
     ("0006_batch_members_backfill", _step_batch_members_backfill),
+    ("0007_persistent_identities", _step_identities),
+    ("0008_batch_constraints", _step_batch_constraints),
 ]
 HEAD = STEPS[-1][0]
 

@@ -30,8 +30,8 @@ function History({ items, expanded = false }: { items: Change[]; expanded?: bool
     </>
   );
 }
-function Evidence({ page, line, year }: { page: number; line: number; year: number }) {
-  const url = "/pages/" + page;
+function Evidence({ batch, page, line, year }: { batch: number; page: number; line: number; year: number }) {
+  const url = "/batches/" + batch + "/pages/" + page;
   if (year !== 1950)
     return (
       <div className="evidence">
@@ -88,7 +88,7 @@ export function ReadOnly({ view: v }: { view: View }) {
           Open to edit
         </a>
       </div>
-      <Evidence year={v.batch.census_year} page={v.page_id} line={line} />
+      <Evidence batch={v.batch.id} year={v.batch.census_year} page={v.page_id} line={line} />
       <div className="panel scroll">
         <table>
           <thead>
@@ -182,7 +182,7 @@ export function Editor({
         />
         <div className="sticky">
           <Alert>{warning}</Alert>
-          <Evidence year={edit.batch.census_year} page={page_id} line={line} />
+          <Evidence batch={edit.batch.id} year={edit.batch.census_year} page={page_id} line={line} />
           <div className="line save">
             <label>
               Decision note (optional)

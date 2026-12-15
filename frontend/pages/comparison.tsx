@@ -64,7 +64,7 @@ export default function Comparison({
             {rows.map((r) => (
               <tr key={[r.page_id, r.line, r.field].join("-")}>
                 <td>
-                  <a href={"/pages/" + r.page_id + "/image"}>Page {r.page_number}</a> · Line {r.line}
+                  <a href={"/batches/" + batch.id + "/pages/" + r.page_id + "/image"}>Page {r.page_number}</a> · Line {r.line}
                 </td>
                 <td>{r.field}</td>
                 {r.drafts.map((d, i) => (

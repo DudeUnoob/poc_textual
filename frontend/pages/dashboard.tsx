@@ -71,7 +71,7 @@ function BatchCard({ b, hint }: { b: Summary; hint?: string }) {
       </div>
       <p className="line">
         <MapPin />
-        {b.census_year} · {b.county}, {b.state} · ED {b.enumeration_district}
+        {b.census_year} · {b.county}, {b.state} · ED {b.enumeration_district} · Batch #{b.batch_id}
       </p>
       <small>
         {b.uploaded_by_me

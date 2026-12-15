@@ -92,7 +92,8 @@ test("import a folder and confirm the manifest without starting a paid run", asy
 test.describe("without JavaScript", () => {
   test.use({ javaScriptEnabled: false });
   test("a reviewer can claim and save through the server-rendered forms", async ({ page }) => {
-    await page.goto("/batches/1/rows/1/2");
+    const { golden } = JSON.parse(process.env.MANIFEST_BATCHES!);
+    await page.goto("/batches/" + golden + "/rows/1/2");
     await page.getByLabel("Email address").fill("nojs@example.edu");
     await page.getByLabel("Password", { exact: true }).fill("a-long-test-password");
     await page.getByRole("button", { name: "Sign in" }).click();

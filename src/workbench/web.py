@@ -33,7 +33,7 @@ from .progress import now_iso, progress_data, run_snapshot, update_progress
 from .schema import SCHEMAS, get_schema
 from .services import (ManifestLocked, batch_ready, can_delete_draft, delete_draft, manifest_order, create_export, import_files, lock_manifest,
                        manifest_locked, review_queue_count, review_run_id_for, unlock_manifest,
-                       update_page_manifest)
+                       recover_storage, verified_scan, update_page_manifest)
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +70,8 @@ def extraction_config(total_pages: int, model: str | None = None, year: int = 19
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    with SessionLocal() as session:
+        recover_storage(session)
     try:
         yield
     finally:
@@ -229,14 +231,21 @@ def db_session():
         session.close()
 
 
-def page_or_404(session: Session, page_id: int) -> Page:
-    page = session.get(Page, page_id)
+def page_or_404(session: Session, batch_id: int, page_id: int) -> Page:
+    page = session.scalar(select(Page).where(Page.id == page_id, Page.batch_id == batch_id))
     if not page or not page.stored_path:
         raise HTTPException(status_code=404, detail="Page not found")
     return page
 
 
-def render_row_crop(image_path: str, line: int, schema, field: str | None = None) -> bytes:
+def scan_bytes(page: Page) -> bytes:
+    try:
+        return verified_scan(page)
+    except (OSError, ValueError):
+        raise HTTPException(409, "Cannot verify this scan against its batch and upload checksum.") from None
+
+
+def render_row_crop(image_path: str | BytesIO, line: int, schema, field: str | None = None) -> bytes:
     """Render browser-safe JPEG evidence even when the uploaded file is RGBA PNG data."""
     with Image.open(image_path) as image:
         if not schema.field_bounds:
@@ -431,15 +440,18 @@ def create_batch(
     except ValueError:
         raise HTTPException(status_code=400, detail="Starting physical page must be a whole number when provided.")
     with SessionLocal() as session:
-        batch = Batch(name=name.strip(), county=county.strip(), state=state.strip(), census_year=census_year,
-                      enumeration_district=enumeration_district.strip(), source_reference=source_reference or None,
-                      ground_truth_path=ground_truth_path or None, ground_truth_sheet=ground_truth_sheet or None,
-                      ground_truth_page=parsed_ground_truth_page)
-        session.add(batch)
-        session.flush()
-        workspace.record_upload(session, batch=batch, user=request.state.user)
-        import_files(session, batch, files)
-        session.commit()
+        try:
+            with write_tx(session):
+                batch = Batch(name=name.strip(), county=county.strip(), state=state.strip(), census_year=census_year,
+                              enumeration_district=enumeration_district.strip(), source_reference=source_reference or None,
+                              ground_truth_path=ground_truth_path or None, ground_truth_sheet=ground_truth_sheet or None,
+                              ground_truth_page=parsed_ground_truth_page)
+                session.add(batch)
+                session.flush()
+                workspace.record_upload(session, batch=batch, user=request.state.user)
+                import_files(session, batch, files)
+        finally:
+            recover_storage(session)
         return RedirectResponse(f"/batches/{batch.id}", status_code=303)
 
 
@@ -555,12 +567,11 @@ def manifest_lock(request: Request, batch_id: int, action: str):
     admin.require_admin(request)
     if action not in {"unlock", "lock"}:
         raise HTTPException(status_code=404, detail="Unknown manifest action")
-    with SessionLocal() as session:
+    with SessionLocal() as session, write_tx(session):
         batch = session.get(Batch, batch_id)
         if not batch:
             raise HTTPException(status_code=404, detail="Batch not found")
         (unlock_manifest if action == "unlock" else lock_manifest)(session, batch, request.state.user)
-        session.commit()
     return RedirectResponse(f"/batches/{batch_id}", status_code=303)
 
 
@@ -605,8 +616,8 @@ def configured_run_models() -> list[str]:
     return [pipelines.compose(pipeline, base) for pipeline in (pipelines.DEFAULT, pipelines.PEARL) for base in bases]
 
 
-@app.post("/pages/{page_id}/manifest")
-def confirm_page(request: Request, page_id: int, page_number: str | None = Form(None), kind: str = Form(...)):
+@app.post("/batches/{batch_id}/pages/{page_id}/manifest")
+def confirm_page(request: Request, batch_id: int, page_id: int, page_number: str | None = Form(None), kind: str = Form(...)):
     """Confirm one page's number and type.
 
     A script that sends ``Accept: application/json`` gets the saved row and the batch's
@@ -625,17 +636,19 @@ def confirm_page(request: Request, page_id: int, page_number: str | None = Form(
         parsed_page_number = int(page_number) if (page_number or "").strip() else None
     except ValueError:
         return refuse(400, "Physical page must be a whole number when provided.")
-    with SessionLocal() as session:
+    with SessionLocal() as session, write_tx(session):
         page = session.get(Page, page_id)
-        if not page:
+        if not page or page.batch_id != batch_id:
             return refuse(404, "Page not found")
+        if session.scalar(select(ExtractionRun.id).where(
+                ExtractionRun.batch_id == batch_id, ExtractionRun.status.in_(("queued", "running", "cancel_requested")))):
+            return refuse(409, "Manifest locked while extraction is active.")
         try:
             update_page_manifest(page, parsed_page_number, kind, session=session, actor=request.state.user)
         except ManifestLocked as exc:
             return refuse(409, str(exc))
         except ValueError as exc:
             return refuse(400, str(exc))
-        session.commit()
         if wants_json:
             ready, reason = batch_ready(page.batch)
             return JSONResponse({"id": page.id, "page_number": page.page_number, "kind": page.kind,
@@ -644,18 +657,17 @@ def confirm_page(request: Request, page_id: int, page_number: str | None = Form(
         return RedirectResponse(f"/batches/{page.batch_id}", status_code=303)
 
 
-@app.post("/pages/{page_id}/remove-error")
-def remove_import_error(page_id: int):
+@app.post("/batches/{batch_id}/pages/{page_id}/remove-error")
+def remove_import_error(batch_id: int, page_id: int):
     """Remove only a rejected import row; original accepted scans are immutable."""
-    with SessionLocal() as session:
+    with SessionLocal() as session, write_tx(session):
         page = session.get(Page, page_id)
-        if not page:
+        if not page or page.batch_id != batch_id:
             raise HTTPException(status_code=404, detail="Page not found")
         if not page.import_error:
             raise HTTPException(status_code=400, detail="Only rejected import rows can be removed here.")
         batch_id = page.batch_id
         session.delete(page)
-        session.commit()
         return RedirectResponse(f"/batches/{batch_id}", status_code=303)
 
 
@@ -681,7 +693,7 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'),
             require_credentials(model)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
-    with SessionLocal() as session:
+    with SessionLocal() as session, write_tx(session):
         batch = session.scalar(select(Batch).where(Batch.id == batch_id).options(joinedload(Batch.pages)))
         if not batch:
             raise HTTPException(status_code=404, detail="Batch not found")
@@ -697,13 +709,12 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'),
             config["comparison_only"] = index > 0
             session.add(ExtractionRun(batch_id=batch.id, model=model,
                 prompt_version=settings.snapshot(model)['prompt_version'], config=config))
-        session.commit()
         return RedirectResponse(f"/batches/{batch.id}", status_code=303)
 
 
 @app.post("/runs/{run_id}/resume")
 def resume_run(run_id: int):
-    with SessionLocal() as session:
+    with SessionLocal() as session, write_tx(session):
         run = session.get(ExtractionRun, run_id)
         if not run:
             raise HTTPException(status_code=404, detail="Extraction run not found")
@@ -719,7 +730,6 @@ def resume_run(run_id: int):
             message="Resume requested; waiting for the worker. Completed pages will be skipped.",
             event={"type": "resume_queued", "message": "Resume requested by reviewer"},
         )
-        session.commit()
         return RedirectResponse(f"/batches/{run.batch_id}", status_code=303)
 
 
@@ -728,7 +738,7 @@ def switch_to_fast_run(run_id: int):
     """Preserve the old audit run and queue a calibrated low-latency extraction."""
     if pipelines.is_catalog_model(DEFAULT_MODEL):
         raise HTTPException(status_code=400, detail='Fast Gemini switching is unavailable in Portkey mode. Start a new configured run instead.')
-    with SessionLocal() as session:
+    with SessionLocal() as session, write_tx(session):
         run = session.get(ExtractionRun, run_id)
         if not run:
             raise HTTPException(status_code=404, detail="Extraction run not found")
@@ -761,14 +771,13 @@ def switch_to_fast_run(run_id: int):
             config=extraction_config(total_pages),
         )
         session.add(replacement)
-        session.commit()
         return RedirectResponse(f"/batches/{run.batch_id}", status_code=303)
 
 
 @app.post("/runs/{run_id}/cancel")
 def cancel_run(run_id: int):
     """Request a checkpoint-safe stop without deleting completed output."""
-    with SessionLocal() as session:
+    with SessionLocal() as session, write_tx(session):
         run = session.get(ExtractionRun, run_id)
         if not run:
             raise HTTPException(status_code=404, detail="Extraction run not found")
@@ -784,7 +793,6 @@ def cancel_run(run_id: int):
         else:
             run.status, run.finished_at = "cancelled", datetime.utcnow()
         batch_id = run.batch_id
-        session.commit()
         return RedirectResponse(f"/batches/{batch_id}", status_code=303)
 
 
@@ -825,21 +833,21 @@ async def run_events(request: Request, run_id: int):
         await asyncio.sleep(1)
 
 
-@app.get("/pages/{page_id}/image")
-def full_image(page_id: int):
+@app.get("/batches/{batch_id}/pages/{page_id}/image")
+def full_image(batch_id: int, page_id: int):
     with SessionLocal() as session:
-        page = page_or_404(session, page_id)
-        return FileResponse(page.stored_path, media_type=mimetypes.guess_type(page.stored_path)[0] or "image/jpeg")
+        page = page_or_404(session, batch_id, page_id)
+        return Response(scan_bytes(page), headers=NO_STORE, media_type=mimetypes.guess_type(page.stored_path)[0] or "image/jpeg")
 
 
-@app.get("/pages/{page_id}/crop")
-def row_crop(page_id: int, line: int, field: str | None = None):
+@app.get("/batches/{batch_id}/pages/{page_id}/crop")
+def row_crop(batch_id: int, page_id: int, line: int, field: str | None = None):
     with SessionLocal() as session:
-        page = page_or_404(session, page_id)
+        page = page_or_404(session, batch_id, page_id)
         schema = get_schema(page.batch.census_year)
         if not 1 <= line <= schema.expected_lines:
             raise HTTPException(status_code=400, detail="Line outside page layout")
-        return Response(render_row_crop(page.stored_path, line, schema, field), media_type="image/jpeg")
+        return Response(render_row_crop(BytesIO(scan_bytes(page)), line, schema, field), headers=NO_STORE, media_type="image/jpeg")
 
 
 # --------------------------------------------------------------------------- review
@@ -1079,7 +1087,7 @@ def export_batch(batch_id: int):
 def export_detail(request: Request, export_id: int):
     with SessionLocal() as session:
         export = session.get(Export, export_id)
-        if not export:
+        if not export or export.summary.get("status") == "writing":
             raise HTTPException(status_code=404, detail="Export not found")
         return render(request, "export", {
             "file": pick(export, "id", "batch_id", "version"),
@@ -1093,9 +1101,9 @@ def download_export(export_id: int, filename: str):
         raise HTTPException(status_code=404, detail="Unknown export file")
     with SessionLocal() as session:
         export = session.get(Export, export_id)
-        if not export:
+        if not export or export.summary.get("status") == "writing":
             raise HTTPException(status_code=404, detail="Export not found")
         path = (Path(export.directory) / filename).resolve()
         if not path.is_file() or path.parent != Path(export.directory).resolve():
             raise HTTPException(status_code=404, detail="Export file not found")
-        return FileResponse(path, filename=filename)
+        return FileResponse(path, filename=filename, headers=NO_STORE)

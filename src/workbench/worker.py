@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -12,11 +13,11 @@ from extract import DEFAULT_MODEL, extract_with_review_data
 from provider_config import require_credentials
 
 from .config import RUNS_DIR, ensure_directories
-from .db import ExtractionRun, FieldCandidate, Page, SessionLocal, engine
+from .db import ExtractionRun, FieldCandidate, Page, SessionLocal, engine, write_tx
 from .migrations import wait_for_head
 from .progress import classify_failure, progress_data, update_progress
 from .schema import get_schema
-from .services import persist_extraction
+from .services import persist_extraction, sync_directory, verified_scan
 
 
 class RunCancelled(Exception):
@@ -41,7 +42,11 @@ def recover_interrupted_runs() -> int:
 
 def process_next_run() -> bool:
     """Claim and process one queued batch; safe for the single local worker."""
+    # An idle worker should not contend with a large upload for the writer lock.
     with SessionLocal() as session:
+        if not session.scalar(select(ExtractionRun.id).where(ExtractionRun.status == "queued").limit(1)):
+            return False
+    with SessionLocal() as session, write_tx(session):
         run = session.scalar(select(ExtractionRun).where(ExtractionRun.status == "queued").order_by(ExtractionRun.created_at))
         if run is None:
             return False
@@ -64,7 +69,6 @@ def process_next_run() -> bool:
             current_filename=None,
             event={"type": "run_started", "message": "Worker started processing"},
         )
-        session.commit()
         run_id, batch_id, model = run.id, run.batch_id, run.model
     try:
         require_credentials(model)
@@ -116,6 +120,7 @@ def process_next_run() -> bool:
                     )
                     session.commit()
 
+                verified_scan(page)
                 records, diagnostics, candidates = extract_with_review_data(
                     page.stored_path, page.batch.census_year, model=model,
                     event_callback=on_extraction_event,
@@ -125,12 +130,22 @@ def process_next_run() -> bool:
                     n_blocks=int((run.config or {}).get("n_blocks", 3)),
                     parallelism=int((run.config or {}).get("parallelism", 3)),
                 )
-                payload = {"source_image": page.stored_path, "census_year": page.batch.census_year,
+                if diagnostics.get("image_sha256", page.sha256) != page.sha256:
+                    raise ValueError("Extractor read a different scan from the uploaded page.")
+                payload = {"batch_id": batch_id, "page_id": page.id, "run_id": run_id,
+                           "sha256": page.sha256, "source_image": page.stored_path, "census_year": page.batch.census_year,
                            "model": model, "records": records, "diagnostics": diagnostics,
                            "field_candidates": candidates}
                 output_path = RUNS_DIR / f"run_{run_id}" / f"page_{page.id}.json"
                 output_path.parent.mkdir(parents=True, exist_ok=True)
-                output_path.write_text(json.dumps(payload, indent=2, default=str))
+                temporary = output_path.with_suffix(".tmp")
+                with temporary.open("w", encoding="utf-8") as handle:
+                    json.dump(payload, handle, indent=2, default=str)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                temporary.replace(output_path)
+                sync_directory(output_path.parent)
+                sync_directory(RUNS_DIR)
                 persist_extraction(session, run, page, payload)
                 completed_pages += 1
                 update_progress(
