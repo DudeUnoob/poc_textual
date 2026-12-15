@@ -392,6 +392,47 @@ def test_manifest_unlock_is_admin_only_and_audited(app, clock):
                          follow_redirects=False).status_code == 303
 
 
+def _page_number_and_kind(page_id):
+    from workbench.db import Page, SessionLocal
+    with SessionLocal() as session:
+        page = session.get(Page, page_id)
+        return page.page_number, page.kind
+
+
+def test_manifest_confirm_answers_scripts_with_json_and_forms_with_a_redirect(app, clock):
+    """Scripts that ask for JSON save a row in place; a plain form post keeps the redirect (no JavaScript)."""
+    batch_id, page_id, _ = _batch()
+    reviewer, _ = _client(app)
+    as_script = {"Accept": "application/json"}
+    confirm = f"/pages/{page_id}/manifest"
+
+    for blank_or_bad in ("", "0", "1.5"):
+        response = reviewer.post(confirm, data={"page_number": blank_or_bad, "kind": "census"}, headers=as_script)
+        assert response.status_code == 400
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["error"]  # the message the row shows inline
+    assert _page_number_and_kind(page_id) == (1, "census")  # refused values change nothing
+
+    saved = reviewer.post(confirm, data={"page_number": "2", "kind": "census"}, headers=as_script)
+    assert saved.status_code == 200
+    assert saved.json() == {"id": page_id, "page_number": 2, "kind": "census", "metadata_confirmed": True}
+
+    again = reviewer.post(confirm, data={"page_number": "2", "kind": "census"}, headers=as_script)
+    assert again.status_code == 200 and again.json()["page_number"] == 2  # a retry of the same value
+
+    plain = reviewer.post(confirm, data={"page_number": "3", "kind": "census"}, follow_redirects=False)
+    assert plain.status_code == 303 and plain.headers["location"] == f"/batches/{batch_id}"
+    assert _page_number_and_kind(page_id) == (3, "census")
+    assert reviewer.post(confirm, data={"page_number": "0", "kind": "census"}).status_code == 400
+
+    _claim(reviewer, batch_id, "lock")  # the first claim pins the run and locks the manifest
+    locked = reviewer.post(confirm, data={"page_number": "5", "kind": "census"}, headers=as_script)
+    assert locked.status_code == 409 and "Locked" in locked.json()["error"]
+    retry = reviewer.post(confirm, data={"page_number": "3", "kind": "census"}, headers=as_script)
+    assert retry.status_code == 200  # re-confirming the saved value stays safe while locked
+    assert _page_number_and_kind(page_id) == (3, "census")
+
+
 def test_the_per_field_flow_is_gone_and_old_links_redirect(app, clock):
     client, _ = _client(app)
     response = client.get("/review/next?batch_id=5", follow_redirects=False)

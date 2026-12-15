@@ -36,13 +36,30 @@ def main():
             record_upload(session, batch=batch, user=user)
             session.get(Page, page_id).stored_path = str(scan)
             session.commit()
+        manifest_batch_ids = [_manifest_batch() for _ in range(4)]  # one per manifest test
         try:
-            asyncio.run(run_browser(ROOT, uploads))
+            asyncio.run(run_browser(ROOT, uploads, manifest_batch_ids))
         finally:
             engine.dispose()
 
 
-async def run_browser(root, uploads):
+def _manifest_batch(pages: int = 66) -> int:
+    """A 66-scan batch with no review yet, so the manifest can be confirmed row by row."""
+    from workbench.db import Batch, Page, SessionLocal
+    with SessionLocal() as session:
+        batch = Batch(name="Deep manifest", county="Bastrop", state="Texas", census_year=1950,
+                      enumeration_district="11-2B")
+        session.add(batch)
+        session.flush()
+        for number in range(1, pages + 1):
+            session.add(Page(batch_id=batch.id, original_filename=f"scan_{number:02d}.png",
+                             stored_path=f"/tmp/scan_{number:02d}.png", sha256=f"{number:064x}",
+                             page_number=None, kind="census", metadata_confirmed=False))
+        session.commit()
+        return batch.id
+
+
+async def run_browser(root, uploads, manifest_batch_ids):
     config = uvicorn.Config("workbench.web:app", host="127.0.0.1", port=0, log_level="warning")
     server = uvicorn.Server(config)
     with config.bind_socket() as sock:
@@ -56,7 +73,7 @@ async def run_browser(root, uploads):
             child = await asyncio.create_subprocess_exec(
                 "node", "node_modules/@playwright/test/cli.js", "test", *sys.argv[1:],
                 cwd=root / "frontend",
-                env={**os.environ, "SCAN_FOLDER": str(uploads), "UI_TEST_URL": f"http://127.0.0.1:{sock.getsockname()[1]}"},
+                env={**os.environ, "SCAN_FOLDER": str(uploads), "MANIFEST_BATCH_IDS": ",".join(str(i) for i in manifest_batch_ids), "UI_TEST_URL": f"http://127.0.0.1:{sock.getsockname()[1]}"},
             )
             code = await child.wait()
         finally:
