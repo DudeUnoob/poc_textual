@@ -24,11 +24,14 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from PIL import Image
+
+import vision_image
 
 # Gemini high-resolution tier caps the long edge around 2576px; staying under
 # that keeps every pixel useful without wasting visual tokens.
 DEFAULT_MAX_EDGE = 2400
-JPEG_QUALITY = 95
+JPEG_QUALITY = vision_image.MAX_QUALITY
 
 
 @dataclass
@@ -109,7 +112,12 @@ def _encode_jpeg(img: np.ndarray) -> tuple[bytes, str]:
     ok, buffer = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
     if not ok:
         raise RuntimeError("cv2.imencode failed to encode JPEG")
-    return buffer.tobytes(), "image/jpeg"
+    data = buffer.tobytes()
+    if vision_image.encoded_size(data) <= vision_image.MAX_BASE64_BYTES and max(img.shape[:2]) <= vision_image.MAX_EDGE:
+        return data, "image/jpeg"
+    # Start from the enhanced pixels, not the oversized JPEG.
+    prepared = vision_image.adaptive_jpeg(Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)))
+    return prepared.data, prepared.mime
 
 
 def prepare_full_page(image_path: str, max_edge: int = DEFAULT_MAX_EDGE) -> tuple[bytes, str]:

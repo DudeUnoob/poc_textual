@@ -409,6 +409,8 @@ def extract_with_review_data(
                     'evidence': {'confidence_probability': next((c.get('probabilities', {}).get(field) for c in payload['confidence'] if c['line_number']==raw['Line Number']), None)}})
         diagnostics = {k: payload[k] for k in ('usage', 'resolved_model', 'elapsed_seconds',
                                                'image_sha256', 'prompt_sha256', 'request_id')}
+        if 'image_encoding' in payload:
+            diagnostics['image_encoding'] = payload['image_encoding']
         diagnostics.update({'extracted_lines': sorted(confidences), 'expected_lines': [],
                             'missing_lines': [], 'strategy': source_pass, 'pipeline': pipeline})
         if pipeline == PEARL:

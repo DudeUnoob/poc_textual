@@ -17,21 +17,19 @@ Recorded deviations from the desktop app (see DEVIATIONS):
 - temperature omitted because the selected models reject Pearl's 0.0;
 - output allowance raised from Pearl's 4,000 tokens to avoid truncating
   dense census pages (truncation is recorded as a failed read, never scored);
-- the same JPEG bytes as the structured pipeline are sent to both arms;
+- the same prepared image bytes as the structured pipeline are sent to both arms;
 - Pearl retries a pass whose reply lacks its marker; this module does the same
   (up to MARKER_ATTEMPTS) but then fails the page instead of keeping an error;
 - when the transcript gives no printed line numbers, the structuring step
   numbers rows in order. The payload records this as pearl_line_numbers.
 """
 from __future__ import annotations
-import base64
 import hashlib
-import io
 import json
 import os
 import time
 from pathlib import Path
-from PIL import Image
+from vision_image import prepare_scan
 from portkey_extract import request_json
 from pipelines import PEARL_PREFIX, split
 from utils import normalize_gender, normalize_race, normalize_marital_status
@@ -110,11 +108,8 @@ def extract(image_path, year, fields, model, event_callback=None):
     engine = base_model(model)
     max_tokens = int(os.environ.get('PEARL_MAX_OUTPUT_TOKENS', '16000'))
     original = Path(image_path).read_bytes()
-    image = Image.open(io.BytesIO(original)).convert('RGB')
-    image.thumbnail((6000, 6000))
-    buf = io.BytesIO()
-    image.save(buf, format='JPEG', quality=95)
-    picture = {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()}}
+    image = prepare_scan(original)
+    picture = image.picture()
     started = time.monotonic()
     usage, ids, resolved = {'prompt_tokens': 0, 'completion_tokens': 0}, [], None
 
@@ -184,7 +179,7 @@ def extract(image_path, year, fields, model, event_callback=None):
             'usage': usage, 'elapsed_seconds': time.monotonic() - started,
             'image_sha256': hashlib.sha256(original).hexdigest(),
             'prompt_sha256': hashlib.sha256(prompts.encode()).hexdigest(),
-            'request_id': '; '.join(i for i in ids if i), 'input_image_size': list(image.size),
+            'request_id': '; '.join(i for i in ids if i), 'input_image_size': list(image.size), 'image_encoding': image.diagnostics(),
             'pipeline_version': 'pearl-1.0beta-defaults',
             'pearl_htr_transcript': draft, 'pearl_corrected_transcript': corrected,
             'pearl_line_numbers': line_numbers,

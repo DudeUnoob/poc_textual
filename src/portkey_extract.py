@@ -1,15 +1,13 @@
 """Decade-aware, auditable vision extraction through Portkey's universal API."""
 from __future__ import annotations
-import base64
 import hashlib
-import io
 import json
 import os
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from PIL import Image
+from vision_image import prepare_scan
 from dotenv import load_dotenv
 from provider_config import get_provider_config, credential
 from utils import normalize_gender, normalize_race, normalize_marital_status
@@ -57,10 +55,7 @@ def request_json(endpoint, payload=None, provider=None, event_callback=None, sou
 def extract(image_path, year, fields, model=DEFAULT_MODEL, event_callback=None):
     """One full page. No GT values are sent to the model; only the field schema."""
     original = Path(image_path).read_bytes()
-    image = Image.open(io.BytesIO(original)).convert('RGB')
-    image.thumbnail((6000, 6000))
-    buf = io.BytesIO()
-    image.save(buf, format='JPEG', quality=95)
+    image = prepare_scan(original)
     schema = {field: None for field in ['Line Number', *fields]}
     prompt = (
         f'Transcribe this {year} U.S. population census page. '
@@ -86,7 +81,7 @@ def extract(image_path, year, fields, model=DEFAULT_MODEL, event_callback=None):
         {'role': 'system', 'content': 'You transcribe historical census handwriting faithfully.'},
         {'role': 'user', 'content': [
             {'type': 'text', 'text': prompt},
-            {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()}}
+            image.picture()
         ]}]}
     if model.split('/')[-1].startswith(('gpt-5', 'gpt-6', 'o1', 'o3', 'o4')):
         payload['max_completion_tokens'] = payload.pop('max_tokens')
@@ -141,4 +136,4 @@ def extract(image_path, year, fields, model=DEFAULT_MODEL, event_callback=None):
             'image_sha256': hashlib.sha256(original).hexdigest(),
             'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest(),
             'request_id': headers.get('x-portkey-trace-id') or response.get('id'),
-            'input_image_size': list(image.size), 'pipeline_version': 2}
+            'input_image_size': list(image.size), 'image_encoding': image.diagnostics(), 'pipeline_version': 2}
