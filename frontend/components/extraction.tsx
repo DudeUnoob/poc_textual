@@ -3,6 +3,7 @@ import type { Run, ProgressData } from "../lib/types";
 import { Progress, Post, Alert } from "./ui";
 
 type Options = {
+  models: { primary: string; comparison: string };
   pipelines: Record<string, { label: string; short: string; description: string }>;
   preselected: string;
 };
@@ -11,39 +12,48 @@ export type ExtractionProps = Options & {
   earlier_runs: Run[];
   run_snapshots: Record<number, ProgressData>;
 };
-function RunForm({ url, pipelines, preselected, again }: { url: string; again: boolean } & Options) {
+function RunForm({
+  url,
+  pipelines,
+  models,
+  preselected,
+  again,
+}: { url: string; again: boolean } & Options) {
   return (
     <Post to={url + "/runs"} className="stack">
       <div className="two">
         <label>
-          Extraction pipeline
+          Pipeline for review and export
           <select name="pipeline" defaultValue={preselected}>
             {Object.entries(pipelines).map(([key, p]) => (
               <option key={key} value={key}>
                 {p.label}
               </option>
             ))}
-            <option value="both">Both pipelines</option>
           </select>
         </label>
         <label>
           Models to use
           <select name="model_choice">
-            <option value="primary">Anthropic · primary reading</option>
-            <option value="comparison">OpenAI · alternative reading</option>
+            <option value="primary">Primary · {models.primary}</option>
+            <option value="comparison">Comparison · {models.comparison}</option>
             <option value="both">Both models</option>
           </select>
         </label>
       </div>
+      <label className="compare-pipelines">
+        <input type="checkbox" name="compare_pipelines" value="true" />
+        Also run the other pipeline for comparison
+      </label>
       {Object.values(pipelines).map((p) => (
         <small key={p.short}>
           <strong>{p.short}</strong> · {p.description}
         </small>
       ))}
       <small>
-        Each pipeline reads every confirmed page with each selected model. The first run feeds the queue
-        and the rest are comparison drafts. Confidence is self-reported. Check the scan before accepting
-        a reading.
+        With both models, the primary model supplies the review draft. Each additional combination
+        creates a separate comparison draft. A pinned review stays on its current run until you switch.
+        Check the scan before accepting a reading.
       </small>
       <div>
         <button>
@@ -63,7 +73,9 @@ function label(r: Run, source: number | null, pinned: boolean) {
     ? "Feeds the review queue" + (pinned ? " (pinned)" : "")
     : r.comparison
       ? "Comparison draft"
-      : "";
+      : r.selected_for_review
+        ? "Selected for review"
+        : "";
 }
 function RunCard({ run: r, state: s, note }: { run: Run; state: ProgressData; note: string }) {
   const active = ["running", "queued"].includes(s.status);
@@ -206,8 +218,8 @@ export function Extraction({
           ))}
         </details>
       )}
-      {current.length > 0 && state(current[0]).terminal && (
-        <details>
+      {ready && current.length > 0 && (
+        <details className="rerun-panel" hidden={current.some((run) => !state(run).terminal)}>
           <summary>Start another extraction</summary>
           <p>
             Existing drafts and decisions stay on their runs. Once review starts, you can switch to a

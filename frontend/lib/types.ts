@@ -42,6 +42,7 @@ export type Run = {
   label: string;
   status: string;
   comparison: boolean;
+  selected_for_review: boolean;
   can_switch: boolean;
 };
 export type ProgressData = Omit<Brief, "id"> & {

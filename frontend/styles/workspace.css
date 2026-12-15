@@ -760,3 +760,17 @@ pre {
     position: static;
   }
 }
+.compare-pipelines {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.compare-pipelines input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  flex: none;
+  margin: 0;
+  accent-color: var(--pine);
+}

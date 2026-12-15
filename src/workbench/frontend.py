@@ -89,6 +89,7 @@ def _run(run):
         **pick(run, "id", "model", "status"),
         "label": pipelines.label(run.model),
         "comparison": bool(run.config.get("comparison_only")),
+        "selected_for_review": bool(run.config.get("review_model")) and not run.config.get("comparison_only"),
         "can_switch": (run.config.get("provider") != "portkey" and not pipelines.is_catalog_model(run.model)
                        and (run.model != "gemini-3.5-flash" or run.config.get("strategy") != "row_blocks")),
     }

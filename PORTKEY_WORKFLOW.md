@@ -10,7 +10,7 @@ Set these values in local `.env` (never share this file):
 ```
 CENSUS_PROVIDER=portkey
 PORTKEY_API_KEY=your_own_key
-PORTKEY_MODEL=@your_anthropic_catalog/claude-opus-5-5
+PORTKEY_MODEL=@your_openai_catalog/gpt-6.3-astra
 ```
 
 The existing CLI and workbench route `@catalog/model` IDs through Portkey. Legacy

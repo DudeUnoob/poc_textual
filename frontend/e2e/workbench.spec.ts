@@ -62,7 +62,16 @@ test("import a folder and confirm the manifest without starting a paid run", asy
   await page.getByLabel("Physical page for sheet_01.png").fill("1");
   await page.getByRole("button", { name: "Confirm", exact: true }).click();
   await expect(page.getByRole("button", { name: "Start extraction" })).toBeVisible();
+  const pipeline = page.getByLabel("Pipeline for review and export");
+  const compare = page.getByLabel("Also run the other pipeline for comparison");
+  await expect(compare).not.toBeChecked();
+  await pipeline.selectOption("pearl");
+  await compare.check();
+  await page.getByLabel("Models to use").selectOption("both");
+  await expect(pipeline).toHaveValue("pearl");
+  await expect(compare).toBeChecked();
   await page.getByRole("link", { name: "Compare model drafts" }).click();
+  await expect(page.getByText("No review draft is ready yet.")).toBeVisible();
   await expect(page.getByText(/No drafts saved/)).toBeVisible();
 });
 

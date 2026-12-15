@@ -10,6 +10,7 @@ type Row = {
 };
 type Props = {
   batch: Batch;
+  review_run: Run | null;
   models: string[];
   runs: (Run | null)[];
   rows: Row[];
@@ -17,7 +18,16 @@ type Props = {
   total: number;
   has_next: boolean;
 };
-export default function Comparison({ batch, models, runs, rows, page, total, has_next }: Props) {
+export default function Comparison({
+  batch,
+  models,
+  review_run,
+  runs,
+  rows,
+  page,
+  total,
+  has_next,
+}: Props) {
   return (
     <>
       <Title>Compare model drafts</Title>
@@ -26,6 +36,11 @@ export default function Comparison({ batch, models, runs, rows, page, total, has
       <p>
         These are original readings before reviewer corrections. Agreement is not proof of correctness.
         Check the handwriting using the page links.
+      </p>
+      <p className="notice ok">
+        {review_run
+          ? `Review and export use run #${review_run.id} (${review_run.label}).`
+          : "No review draft is ready yet."}
       </p>
       <section className="panel scroll">
         <table>
