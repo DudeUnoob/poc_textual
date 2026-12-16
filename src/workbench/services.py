@@ -10,19 +10,21 @@ import logging
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 from sqlalchemy import and_, case, delete, exists, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, aliased, joinedload
+from sqlalchemy.orm import Session, aliased, joinedload, object_session
 
 from pipelines import is_catalog_model
 from validate import validate_records
 
+from . import storage
 from .config import (EXPORTS_DIR, MIN_CALIBRATION_SAMPLES, PRECISION_TARGET,
                      RUNS_DIR, SAMPLE_RATE, STORAGE_DIR)
 from .db import (AuditEvent, Batch, BatchMember, CalibrationBand, Export, ExtractionRun, FieldCandidate, FormRun, LayoutSource,
-                 Page, PendingRemoval, ReviewDecision, ReviewLease, User, write_tx)
+                 Page, PendingRemoval, ReviewDecision, ReviewLease, User, read_snapshot, write_tx)
 from .schema import get_schema
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
@@ -53,7 +55,7 @@ def can_delete_draft(session: Session, batch: Batch, actor: User) -> bool:
 
 
 def delete_draft(session: Session, batch_id: int, actor: User, created_at: str):
-    """Commit the removal and its filesystem cleanup request together."""
+    """Commit the removal and its storage cleanup request together."""
     with write_tx(session):
         batch = session.get(Batch, batch_id)
         if not batch:
@@ -85,6 +87,12 @@ def sync_directory(directory: Path):
 def recover_storage(session: Session):
     """Serialize with import and deletion. Only remove marked, unreferenced directories."""
     with write_tx(session):
+        if storage.CLOUD:
+            for job in session.scalars(select(PendingRemoval)):
+                model = {"batch": Batch, "run": ExtractionRun}[job.kind]
+                if session.get(model, job.object_id) is None:
+                    storage.remove(session, job)
+            return
         for marker in STORAGE_DIR.glob("batch_*/.uploading"):
             match = re.fullmatch(r"batch_(\d+)", marker.parent.name)
             if not match or marker.parent.is_symlink():
@@ -114,6 +122,10 @@ def recover_storage(session: Session):
 
 def verified_scan(page: Page) -> bytes:
     """Check ownership and the upload fingerprint before display or transcription."""
+    if storage.CLOUD:
+        if page.import_error or page.stored_path != f"page_{page.id}.bin":
+            raise ValueError("Invalid scan reference.")
+        return storage.read(object_session(page), "batch", page.batch_id, page.stored_path, page.sha256)
     path = Path(page.stored_path)
     owner = STORAGE_DIR / f"batch_{page.batch_id}"
     if page.import_error or path.parent != owner or owner.is_symlink() or path.is_symlink():
@@ -141,16 +153,17 @@ def sha256_file(path: Path) -> str:
 
 
 def import_files(session: Session, batch: Batch, uploads: list) -> list[Page]:
-    """Copy uploads into immutable local storage and create confirmable pages."""
+    """Copy uploads into immutable storage and create confirmable pages."""
     stored_pages: list[Page] = []
     batch_dir = STORAGE_DIR / f"batch_{batch.id}"
-    # The caller holds the write lock until all files and references are committed.
-    batch_dir.mkdir(parents=True, exist_ok=True)
-    if batch_dir.is_symlink() or any(batch_dir.iterdir()):
-        raise ValueError("Batch storage is already in use.")
-    (batch_dir / ".uploading").touch(exist_ok=False)
-    sync_directory(batch_dir)
-    sync_directory(STORAGE_DIR)
+    if not storage.CLOUD:
+        # The caller holds the write lock until all files and references are committed.
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        if batch_dir.is_symlink() or any(batch_dir.iterdir()):
+            raise ValueError("Batch storage is already in use.")
+        (batch_dir / ".uploading").touch(exist_ok=False)
+        sync_directory(batch_dir)
+        sync_directory(STORAGE_DIR)
     seen_hashes = {p.sha256 for p in batch.pages}
     for sequence, upload in enumerate(uploads, start=1):
         filename = Path(upload.filename or "").name
@@ -161,14 +174,19 @@ def import_files(session: Session, batch: Batch, uploads: list) -> list[Page]:
             stored_pages.append(page)
             continue
         destination = batch_dir / f"{sequence:04d}_{filename}"
-        with destination.open("xb") as fh:
-            shutil.copyfileobj(upload.file, fh)
-            fh.flush()
-            os.fsync(fh.fileno())
-        digest = sha256_file(destination)
+        if storage.CLOUD:
+            data = upload.file.read()
+            digest = hashlib.sha256(data).hexdigest()
+        else:
+            with destination.open("xb") as fh:
+                shutil.copyfileobj(upload.file, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            digest = sha256_file(destination)
         hint, kind = parse_image_hint(filename)
         if digest in seen_hashes:
-            destination.unlink(missing_ok=True)
+            if not storage.CLOUD:
+                destination.unlink(missing_ok=True)
             page = Page(batch_id=batch.id, original_filename=filename, stored_path="", sha256=digest, import_error="Duplicate image hash in this batch")
         else:
             seen_hashes.add(digest)
@@ -177,8 +195,13 @@ def import_files(session: Session, batch: Batch, uploads: list) -> list[Page]:
                 sha256=digest, page_number=hint, kind=kind,
             )
         session.add(page)
+        if storage.CLOUD and not page.import_error:
+            session.flush()
+            page.stored_path = f"page_{page.id}.bin"
+            session.add(storage.put("batch", batch.id, page.stored_path, data))
         stored_pages.append(page)
-    sync_directory(batch_dir)
+    if not storage.CLOUD:
+        sync_directory(batch_dir)
     session.flush()
     return stored_pages
 
@@ -544,7 +567,7 @@ def _reserve_export(session: Session, batch: Batch) -> Export:
             with write_tx(session):
                 version = (session.scalar(select(func.max(Export.version)).where(Export.batch_id == batch.id)) or 0) + 1
                 export = Export(batch_id=batch.id, version=version,
-                                directory=str(_export_root(batch) / f"v{version:03d}"),
+                                directory="" if storage.CLOUD else str(_export_root(batch) / f"v{version:03d}"),
                                 summary={"status": "writing"})
                 session.add(export)
                 session.flush()
@@ -576,13 +599,17 @@ def create_export(session: Session, batch: Batch, *, approve_by: User | None = N
         session.commit()
     reserved = _reserve_export(session, batch)
     export_id, version, final = reserved.id, reserved.version, Path(reserved.directory)
-    staging = final.with_name(final.name + ".tmp")
+    scratch = None
+    staging = None
     try:
+        if storage.CLOUD:
+            scratch = TemporaryDirectory()
+            final = Path(scratch.name) / "export"
+        staging = final.with_name(final.name + ".tmp")
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
-        # Keep the review source and its decisions in one SQLite read snapshot.
-        session.connection().exec_driver_sql("BEGIN")
+        read_snapshot(session)
         session.refresh(batch)
         from .coverage import report
         checks = report(session, batch, verify=approve_by is not None)
@@ -595,28 +622,38 @@ def create_export(session: Session, batch: Batch, *, approve_by: User | None = N
                 raise ValueError("Review changed. Recheck coverage before approving.")
         summary = _write_export_files(session, batch, version, staging, _canonical_value, checks, approve_by)
         summary["files"] = {p.name: sha256_file(p) for p in staging.iterdir()}
-        if final.exists():  # left by an older build that crashed before recording its row
-            final.rename(final.with_name(f"{final.name}.orphan-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"))
-        for artifact in staging.iterdir():
-            with artifact.open("rb+") as handle:
-                os.fsync(handle.fileno())
-        sync_directory(staging)
-        staging.rename(final)
-        sync_directory(final.parent)
-        sync_directory(EXPORTS_DIR)
+        artifacts = []
+        if storage.CLOUD:
+            session.rollback()
+            artifacts = [storage.put("export", export_id, p.name, p.read_bytes()) for p in staging.iterdir()]
+        else:
+            if final.exists():  # left by an older build that crashed before recording its row
+                final.rename(final.with_name(f"{final.name}.orphan-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"))
+            for artifact in staging.iterdir():
+                with artifact.open("rb+") as handle:
+                    os.fsync(handle.fileno())
+            sync_directory(staging)
+            staging.rename(final)
+            sync_directory(final.parent)
+            sync_directory(EXPORTS_DIR)
         if session.in_transaction():
             session.rollback()
         with write_tx(session):
             stored = session.get(Export, export_id)
+            session.add_all(artifacts)
             stored.summary = summary
             if approve_by:
                 record_audit(session, actor=approve_by, action="release_approved", target=f"export:{export_id}",
                              after={"signature": signature, "batch_id": batch.id, "files": summary["files"]})
         return stored
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        if staging is not None and not storage.CLOUD:
+            shutil.rmtree(staging, ignore_errors=True)
         _discard_export(session, export_id)
         raise
+    finally:
+        if scratch:
+            scratch.cleanup()
 
 
 def _write_export_files(session: Session, batch: Batch, version: int, target: Path, canonical,

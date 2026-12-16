@@ -16,8 +16,9 @@ from sqlalchemy import func, select
 
 import form_vision as vision
 from provider_config import get_provider_config, require_credentials
+from . import storage
 from .db import (FormDecision, FormReading, FormRun, LayoutRevision, LayoutSource,
-                 Page, SessionLocal, write_tx)
+                 Page, SessionLocal, read_snapshot, write_tx)
 from .frontend import NO_STORE, render
 from .layouts import Body, _display, _latest, _page_url, _scan
 from .services import _csv_safe, record_audit
@@ -54,7 +55,7 @@ def _load_input(run_id):
         run = s.get(FormRun, run_id)
         revision = _revision(s, run.source_id, run.version)
         source = s.get(LayoutSource, run.source_id)
-        raw = _scan(s.get(Page, source.page_id)) if source.page_id else source.original
+        raw = _scan(s.get(Page, source.page_id)) if source.page_id else storage.layout_bytes(s, source)
         if not raw or sha256(raw).hexdigest() != run.digest or run.digest != source.sha256:
             raise HTTPException(409, "Scan checksum mismatch. Verify the source before retrying.")
         done = set(s.execute(select(FormReading.model_index, FormReading.tile)
@@ -286,7 +287,7 @@ def review(request: Request, source_id: int, version: int, body: Decision):
 @router.get("/export")
 def export(source_id: int, version: int):
     with SessionLocal() as s:
-        s.connection().exec_driver_sql("BEGIN")
+        read_snapshot(s)
         revision = _revision(s, source_id, version)
         run = _run(s, source_id, version)
         if not run or run.status == "running":
@@ -305,7 +306,7 @@ def export(source_id: int, version: int):
 @router.get("/csv")
 def draft_csv(source_id: int, version: int):
     with SessionLocal() as s:
-        s.connection().exec_driver_sql("BEGIN")
+        read_snapshot(s)
         rev = _revision(s, source_id, version)
         run = _run(s, source_id, version)
         if not run or run.status == "running":

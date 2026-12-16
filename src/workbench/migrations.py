@@ -141,6 +141,13 @@ def _step_batch_constraints(conn: Connection) -> None:
         "batches": ("review_run_id", "(SELECT batch_id FROM extraction_runs WHERE id=NEW.review_run_id) != NEW.id"),
         "batch_members": ("batch_id, last_page_id", "(SELECT batch_id FROM pages WHERE id=NEW.last_page_id) != NEW.batch_id"),
     }
+    if conn.dialect.name == "postgresql":
+        from .postgres import reject
+        for table, (columns, mismatch) in checks.items():
+            reject(conn, table, f"INSERT OR UPDATE OF {columns}", mismatch, "cross-batch reference")
+        for table in ("pages", "extraction_runs"):
+            reject(conn, table, "UPDATE OF batch_id", "NEW.batch_id != OLD.batch_id", "immutable batch owner")
+        return
     for table, (columns, mismatch) in checks.items():
         for action, verb in (("insert", "INSERT"), ("update", f"UPDATE OF {columns}")):
             conn.exec_driver_sql(
@@ -194,6 +201,10 @@ def migrate(engine: Engine) -> list[str]:
 
 def is_at_head(engine: Engine) -> bool:
     with engine.connect() as conn:
+        if conn.dialect.name == "postgresql":
+            from .postgres import revision
+            from alembic.runtime.migration import MigrationContext
+            return MigrationContext.configure(conn).get_current_revision() == revision
         if "schema_migrations" not in inspect(conn).get_table_names():
             return False
         return conn.execute(text("SELECT 1 FROM schema_migrations WHERE id = :id"), {"id": HEAD}).first() is not None

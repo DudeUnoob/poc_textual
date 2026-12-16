@@ -75,6 +75,19 @@ TimeoutStartSec=900
 WantedBy=multi-user.target
 UNIT
 
+install -d -m 700 /var/lib/census-migration
+cat > /var/lib/census-migration/cloud-env.sh <<'CLOUD'
+${cloud_env}
+CLOUD
+chmod 700 /var/lib/census-migration/cloud-env.sh
+curl -fsSL --retry 3 "https://truststore.pki.rds.amazonaws.com/${region}/${region}-bundle.pem" \
+  -o /opt/census/data/workbench/rds.pem
+install -d /etc/systemd/system/census.service.d
+cat > /etc/systemd/system/census.service.d/production.conf <<'DROPIN'
+[Service]
+ExecStartPre=/var/lib/census-migration/cloud-env.sh
+DROPIN
+
 systemctl daemon-reload
 systemctl enable census.service
 # Fails until the SSM parameters exist; run `deploy.sh` (restarts the unit) afterwards.

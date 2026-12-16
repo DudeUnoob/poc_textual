@@ -93,6 +93,10 @@ See [deployment settings](docs/DEPLOYMENT.md) for health checks, persistent
 storage, secret-file mounting, retry limits, and local setup. This is a local
 single-worker application; a public host needs authentication and TLS.
 
+## Agent workflows
+
+Use the [pstack model policy](pstack-models.md) for role and reasoning settings across agent harnesses. Use the [Workbench verification guide](skills/verify-census-workbench/SKILL.md) to run an isolated browser journey and capture evidence.
+
 ## Local workbench setup
 
 Docker Compose builds the UI automatically. For local development and web tests,

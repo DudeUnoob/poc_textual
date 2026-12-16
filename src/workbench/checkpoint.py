@@ -5,6 +5,10 @@ import hashlib
 import json
 import os
 
+from sqlalchemy.orm import object_session
+
+from . import storage
+from .db import Artifact, write_tx
 from .services import sync_directory
 
 
@@ -62,6 +66,12 @@ def save(path, payload, run, page, schema):
     payload = json.loads(json.dumps(payload, default=str, allow_nan=False))
     _validate(payload, run, page, schema)
     payload["checkpoint_sha256"] = _digest(payload)
+    if path is None:
+        obj = storage.put("run", run.id, f"page_{page.id}.json", json.dumps(payload).encode())
+        session = object_session(run)
+        with write_tx(session):
+            session.add(obj)
+        return payload
     with path.with_suffix(".tmp").open("x", encoding="utf-8") as handle:
         json.dump(payload, handle)
         handle.flush()
@@ -72,14 +82,34 @@ def save(path, payload, run, page, schema):
 
 def load(path, run, page, schema):
     """Reject damaged or unrelated files without overwriting them or calling a model."""
+    if path is None:
+        session = object_session(run)
+        name = f"page_{page.id}.json"
+        if session.get(Artifact, ("run", run.id, name)) is None:
+            return None
+        try:
+            return decode(storage.read(session, "run", run.id, name), run, page, schema)
+        except (ValueError, OSError) as exc:
+            raise CheckpointError("Invalid checkpoint in object storage.") from exc
     temporary = path.with_suffix(".tmp")
     if any(p.is_symlink() for p in (path.parent, path, temporary)):
         raise CheckpointError("Invalid checkpoint path.")
     candidate = path if path.exists() else temporary
     if not candidate.exists():
         return None
+    payload = decode(candidate.read_bytes(), run, page, schema)
+    if candidate == temporary:
+        # A crash after the final byte but before the rename can leave a valid
+        # staging file. Sync it again before exposing the canonical name.
+        with temporary.open("r+b") as handle:
+            os.fsync(handle.fileno())
+        _publish(path)
+    return payload
+
+
+def decode(data, run, page, schema):
     try:
-        payload = json.loads(candidate.read_bytes())
+        payload = json.loads(data)
         if payload.pop("checkpoint_sha256") != _digest(payload):
             raise CheckpointError("Invalid checkpoint checksum.")
         _validate(payload, run, page, schema)
@@ -87,10 +117,4 @@ def load(path, run, page, schema):
         raise
     except (TypeError, ValueError, KeyError, AttributeError, OSError) as exc:
         raise CheckpointError("Invalid checkpoint. The saved response is unreadable or incomplete.") from exc
-    if candidate == temporary:
-        # A crash after the final byte but before the rename can leave a valid
-        # staging file. Sync it again before exposing the canonical name.
-        with temporary.open("r+b") as handle:
-            os.fsync(handle.fileno())
-        _publish(path)
     return payload

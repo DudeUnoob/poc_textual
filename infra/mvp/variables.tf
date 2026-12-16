@@ -1,6 +1,10 @@
 variable "region" {
   type    = string
   default = "us-east-2"
+  validation {
+    condition     = var.region == "us-east-2"
+    error_message = "The production database URL and cloud hook require us-east-2."
+  }
 }
 
 variable "instance_type" {
@@ -15,7 +19,7 @@ variable "repo_url" {
 
 variable "repo_branch" {
   type    = string
-  default = "mvp-aws-deploy"
+  default = "main"
 }
 
 variable "portkey_model" {

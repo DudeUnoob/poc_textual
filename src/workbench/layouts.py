@@ -16,6 +16,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select
 
+from . import storage
 from .db import (FieldCandidate, FormRun, FormTemplate, LayoutRevision, LayoutSource, Page,
                  SessionLocal, TemplateRevision, write_tx)
 from .frontend import NO_STORE, render
@@ -295,11 +296,13 @@ def upload(request: Request, file: UploadFile = File(...)):
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "The image exceeds 32 MB.")
     source = LayoutSource(filename=Path(file.filename or "Untitled scan").name[:300],
-                          sha256=sha256(data).hexdigest(), original=data,
+                          sha256=sha256(data).hexdigest(), original=None if storage.CLOUD else data,
                           detection=_detect(data), created_by=request.state.user.id)
     with SessionLocal() as s, write_tx(s):
         s.add(source)
         s.flush()
+        if storage.CLOUD:
+            s.add(storage.put("layout", source.id, "original.bin", data))
         record_audit(s, actor=request.state.user, action="form_uploaded", target=f"form:{source.id}",
                      after={"sha256": source.sha256})
     return {"url": f"/layouts/{source.id}"}
@@ -323,7 +326,7 @@ def page_layout(request: Request, batch_id: int, page_id: int, line: int | None 
 def image(source_id: int):
     with SessionLocal() as s:
         source = _source(s, source_id)
-        data = source.original
+        data = storage.layout_bytes(s, source)
         if not data or sha256(data).hexdigest() != source.sha256:
             raise HTTPException(409, "Form image checksum mismatch.")
     data, mime = _display(data)

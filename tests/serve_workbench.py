@@ -2,12 +2,14 @@
 import asyncio
 import json
 import os
-import sys
 import shutil
+import sys
 import tempfile
+from http.client import HTTPConnection
 from pathlib import Path
 
 import uvicorn
+from bs4 import BeautifulSoup
 
 
 def main():
@@ -94,6 +96,41 @@ def _manifest_batch(pages: int = 66, confirmed_through: int = 0) -> int:
         return batch.id
 
 
+def doctor(root, port):
+    """Check the renderer build and fixture accounts without signing in or changing data."""
+    from conftest import TEST_PASSWORD
+    from sqlalchemy import select
+    from workbench.auth import verify_password
+    from workbench.db import SessionLocal, User
+
+    build = (root / "frontend" / ".next" / "BUILD_ID").read_text().strip()
+    connection = HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        connection.request("GET", "/login")
+        response = connection.getresponse()
+        html = BeautifulSoup(response.read(), "html.parser")
+    finally:
+        connection.close()
+    form = html.select_one('form[action="/login"]')
+    if response.status != 200 or form is None or form.select_one('input[name="password"]') is None:
+        raise RuntimeError(f"Doctor: login form unavailable (HTTP {response.status})")
+    next_data = html.select_one("#__NEXT_DATA__")
+    if next_data is None or json.loads(next_data.get_text()).get("buildId") != build:
+        raise RuntimeError("Doctor: login page is not using the current frontend build")
+
+    with SessionLocal() as session:
+        for email in ("reviewer@example.edu", "nojs@example.edu"):
+            user = session.scalar(select(User).where(User.email == email))
+            if (
+                not user
+                or not user.active
+                or user.must_change_password
+                or not verify_password(TEST_PASSWORD, user.password_hash)
+            ):
+                raise RuntimeError(f"Doctor: fixture account cannot sign in: {email}")
+    print(f"Doctor OK: http://127.0.0.1:{port} build={build} fixture={os.environ['WORKBENCH_DATA_DIR']}", flush=True)
+
+
 async def run_browser(root, uploads, manifest_batches):
     config = uvicorn.Config("workbench.web:app", host="127.0.0.1", port=0, log_level="warning")
     server = uvicorn.Server(config)
@@ -105,11 +142,13 @@ async def run_browser(root, uploads, manifest_batches):
                     await task
                     raise RuntimeError("Fixture server failed to start")
                 await asyncio.sleep(0.05)
+            port = sock.getsockname()[1]
+            await asyncio.to_thread(doctor, root, port)
             child = await asyncio.create_subprocess_exec(
                 "node", "node_modules/@playwright/test/cli.js", "test", *sys.argv[1:],
                 cwd=root / "frontend",
                 env={**os.environ, "SCAN_FOLDER": str(uploads), "INTAKE_XLSX": str(uploads.parent / "fictional.xlsx"),
-                     "MANIFEST_BATCHES": json.dumps(manifest_batches), "UI_TEST_URL": f"http://127.0.0.1:{sock.getsockname()[1]}"},
+                     "MANIFEST_BATCHES": json.dumps(manifest_batches), "UI_TEST_URL": f"http://127.0.0.1:{port}"},
             )
             code = await child.wait()
         finally:
