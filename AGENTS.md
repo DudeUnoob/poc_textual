@@ -1,6 +1,10 @@
 # Census OCR Extraction — Proof of Concept
 ## AGENTS.md — Full Project Context
 
+For browser verification, follow the [Census Review Workbench verification guide](skills/verify-census-workbench/SKILL.md) from the repository root.
+
+For pstack tasks, use the [repository model policy](pstack-models.md) when choosing a model or reasoning budget. Use its role map in place of pstack's bundled defaults.
+
 ---
 
 ## What This Project Is

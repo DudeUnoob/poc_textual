@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup · My batches dashboard</title>
+<style>
+:root{--ink:#1e293b;--muted:#64748b;--line:#d8dee8;--paper:#f8fafc;--accent:#0f766e;--accent-dark:#115e59;--warn:#b45309;--danger:#b91c1c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 Inter,ui-sans-serif,system-ui,sans-serif}
+header{height:58px;background:#12343b;color:#e6fffb;display:flex;align-items:center;gap:18px;padding:0 max(24px,calc((100vw - 1120px)/2));font-size:13px}
+header .brand{font-weight:750;color:#fff;font-size:17px}
+header .account{margin-left:auto;display:flex;gap:14px;align-items:center}
+main{max-width:1120px;margin:0 auto;padding:28px 24px 70px}
+h1{font-size:28px;line-height:1.16;margin:.1em 0}
+h2{font-size:18px;margin:0}
+.muted{color:var(--muted)}
+.eyebrow{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+.switcher{display:flex;gap:8px;margin:0 0 26px;padding:10px;border:1px dashed #94a3b8;border-radius:12px;background:#fff;align-items:center;flex-wrap:wrap}
+.switcher b{font-size:13px;margin-right:6px}
+.switcher button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 14px;font:inherit;font-size:13px;cursor:pointer}
+.switcher button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 2px #0f172a08}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:22px 0 16px}
+.tabs span{padding:9px 14px;font-weight:600;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs span.on{color:var(--ink);border-color:var(--accent)}
+.tabs small{background:#e2e8f0;border-radius:999px;padding:1px 8px;margin-left:6px;font-size:12px}
+.button{display:inline-flex;align-items:center;gap:8px;background:var(--accent);color:#fff;border-radius:8px;padding:9px 16px;font-weight:650;text-decoration:none;white-space:nowrap}
+.button.secondary{background:#fff;color:var(--accent-dark);border:1px solid var(--line)}
+.pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:650}
+.pill.green{background:#d1fae5;color:#047857}.pill.amber{background:#fef3c7;color:#92400e}.pill.grey{background:#e2e8f0;color:#334155}.pill.red{background:#fee2e2;color:#991b1b}
+.bar{height:6px;border-radius:999px;background:#e2e8f0;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+.people{display:flex;gap:-4px}.av{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff;border:2px solid #fff;margin-left:-6px}
+.av:first-child{margin-left:0}
+.live{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#047857}.live:before{content:"";width:8px;height:8px;border-radius:50%;background:#10b981}
+/* Option A */
+.resume{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:center;border-left:4px solid var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.bcard{display:flex;flex-direction:column;gap:10px}
+.bcard .head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.stats{display:flex;gap:16px;font-size:13px;color:var(--muted)}.stats b{color:var(--ink)}
+.foot{display:flex;justify-content:space-between;align-items:center;margin-top:auto}
+/* Option B */
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);text-align:left;padding:10px 14px;background:#f1f5f9}
+td{padding:12px 14px;border-top:1px solid var(--line);vertical-align:middle}
+td .sub{font-size:13px;color:var(--muted)}
+.note{margin-top:18px;font-size:13px;color:var(--muted)}
+@media (max-width:720px){.resume{grid-template-columns:1fr}table thead{display:none}table,tbody,tr,td{display:block}td{border-top:none;padding:6px 14px}tr{border-top:1px solid var(--line);padding:8px 0}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><span class="brand">Census Review Workbench</span><span>1950 pilot</span><nav class="account"><span>dkamani@utexas.edu</span><span>Change password</span><span>Sign out</span></nav></header>
+<main>
+  <div class="switcher"><b>Mockup option:</b>
+    <button aria-pressed="true" data-opt="a">A · Resume card + batch cards</button>
+    <button aria-pressed="false" data-opt="b">B · Work list table</button>
+  </div>
+
+  <!-- ============ OPTION A ============ -->
+  <section data-view="a">
+    <span class="eyebrow">Welcome back</span>
+    <h1>Pick up where you left off.</h1>
+    <div class="card resume" style="margin-top:16px">
+      <div>
+        <span class="eyebrow">Continue</span>
+        <h2>Bastrop ED 11-2A · page 6, line 14</h2>
+        <p class="muted" style="margin:4px 0 10px">You stopped 18 hours ago · 41 rows left of 212 · <span class="live">Jaden is reviewing here now</span></p>
+        <div class="bar" style="max-width:420px"><i style="width:81%"></i></div>
+      </div>
+      <a class="button" href="#">Continue reviewing →</a>
+    </div>
+
+    <div class="tabs"><span class="on">My batches <small>3</small></span><span>All batches <small>9</small></span></div>
+
+    <div class="grid">
+      <div class="card bcard">
+        <div class="head"><strong>Bastrop ED 11-2A</strong><span class="pill amber">In review</span></div>
+        <span class="muted">Uploaded by you · Nov 28</span>
+        <div class="bar"><i style="width:81%"></i></div>
+        <div class="stats"><span><b>171</b>/212 rows done</span><span><b>41</b> left</span><span><b>2</b> deferred</span></div>
+        <div class="foot"><div class="people"><span class="av" style="background:#0f766e">DK</span><span class="av" style="background:#7c3aed">JW</span></div><a class="button secondary" href="#">Continue →</a></div>
+      </div>
+      <div class="card bcard">
+        <div class="head"><strong>Smithville ED 11-9</strong><span class="pill grey">Extracting</span></div>
+        <span class="muted">Uploaded by you · today</span>
+        <div class="bar"><i style="width:35%"></i></div>
+        <div class="stats"><span>Page <b>7</b> of 20</span><span>about 25 min left</span></div>
+        <div class="foot"><span class="muted" style="font-size:13px">Review opens when extraction finishes</span><a class="button secondary" href="#">Watch →</a></div>
+      </div>
+      <div class="card bcard">
+        <div class="head"><strong>Elgin ED 11-20</strong><span class="pill green">Reviewed</span></div>
+        <span class="muted">Uploaded by Asher · you reviewed 38 rows</span>
+        <div class="bar"><i style="width:100%"></i></div>
+        <div class="stats"><span><b>188</b>/188 rows done</span><span>Export v2 · Dec 1</span></div>
+        <div class="foot"><span></span><a class="button secondary" href="#">Open →</a></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ OPTION B ============ -->
+  <section data-view="b" hidden>
+    <span class="eyebrow">Your work</span>
+    <h1>Batches</h1>
+    <div class="tabs"><span class="on">My batches <small>3</small></span><span>All batches <small>9</small></span></div>
+    <table>
+      <thead><tr><th>Batch</th><th>Status</th><th>Progress</th><th>Who's in it</th><th>Last activity</th><th></th></tr></thead>
+      <tbody>
+        <tr><td><strong>Bastrop ED 11-2A</strong><div class="sub">Uploaded by you</div></td><td><span class="pill amber">In review</span></td><td style="min-width:150px"><div class="bar"><i style="width:81%"></i></div><div class="sub">171/212 rows · 2 deferred</div></td><td><span class="live">Jaden now</span></td><td class="sub">You · 18 h ago<br>page 6, line 14</td><td><a class="button" href="#">Continue →</a></td></tr>
+        <tr><td><strong>Smithville ED 11-9</strong><div class="sub">Uploaded by you</div></td><td><span class="pill grey">Extracting</span></td><td><div class="bar"><i style="width:35%"></i></div><div class="sub">page 7 of 20</div></td><td class="sub">—</td><td class="sub">Worker · 1 min ago</td><td><a class="button secondary" href="#">Watch →</a></td></tr>
+        <tr><td><strong>Elgin ED 11-20</strong><div class="sub">Uploaded by Asher</div></td><td><span class="pill green">Reviewed</span></td><td><div class="bar"><i style="width:100%"></i></div><div class="sub">188/188 rows · export v2</div></td><td class="sub">—</td><td class="sub">You · Dec 1</td><td><a class="button secondary" href="#">Open →</a></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <p class="note">Mockup only. Labels and numbers are illustrative. "My batches" = batches you uploaded or reviewed in. The green dot means someone else is in the batch right now.</p>
+</main>
+<script>
+document.querySelectorAll('[data-opt]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('[data-opt]').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  document.querySelectorAll('[data-view]').forEach(v=>v.hidden=v.dataset.view!==b.dataset.opt);
+});
+</script>
+</body>
+</html>
