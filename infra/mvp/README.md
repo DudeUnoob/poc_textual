@@ -11,6 +11,18 @@ there is no SSH. Use SSM Session Manager or `deploy.sh` for access. State is loc
 - `aws login --profile census-admin`, then `export AWS_PROFILE=census-admin AWS_REGION=us-east-2`
 - Python 3 on your PATH as `python3` (used by `deploy.sh` to build JSON)
 
+## Production state
+
+Use the existing local state in this directory. Keep encrypted backups outside
+Git. Never apply an empty state against the running account. The production
+configuration is scoped to account 776051123145 in us-east-2. Two private
+subnets and their local-only route table originally belonged to staging.
+Production RDS requires them even after staging is removed.
+
+Terraform manages the RDS instance, network, versioned bucket, encryption,
+public access block and application IAM policy. RDS manages its own master
+secret. Keep the runtime role password and connection URL out of Terraform.
+
 ## 1. Create the secrets (once, outside Terraform)
 
 ```bash
@@ -19,6 +31,18 @@ aws ssm put-parameter --name /census/portkey_api_key --type SecureString \
 aws ssm put-parameter --name /census/secret_key --type SecureString \
   --value "$(python -c 'import secrets;print(secrets.token_urlsafe(48))')"
 ```
+
+For a replacement host, first confirm the selected remote branch contains
+`src/workbench/storage.py` and the PostgreSQL migrations. The service refuses
+to start on older revisions. Bootstrap installs the regional CA and the
+[production hook](cloud-env.sh) through systemd. Existing hosts do not run
+user data again. Deploy changes to their hook separately.
+
+For an empty database, initialize the schema and provision the restricted
+`wb_app` role as described in [the storage guide](../../docs/WORKBENCH_STAGING.md).
+Store the hostname-verified URL for schema `workbench` as a SecureString at
+`/census/production/db_url`. Use `sslrootcert=/app/data/workbench/rds.pem`.
+The application requires this parameter before startup.
 
 Terraform never sees these values. Add `--overwrite` to rotate, then run
 `./deploy.sh` to rebuild `.env` and restart.
@@ -83,37 +107,17 @@ sudo cat /var/log/census-bootstrap.log
 ```
 
 
-## Restore from snapshot
+## Recovery
 
-DLM snapshots the volume daily (08:00 UTC), keeping 14. To restore: stop the
-census service, create a volume from the snapshot in the instance's AZ, stop the
-instance, swap the root volume (detach old, attach new as `/dev/xvda`), and start
-it. Or launch from the snapshot via an AMI. Data lives in `/opt/census/data/workbench`
-on the root volume.
-
-## Tear down
-
-```bash
-terraform destroy -var 'portkey_model=x' -var 'portkey_comparison_model=y'
-```
-
-Snapshots made by DLM are not removed automatically; delete them manually if wanted.
-SSM parameters are not managed by Terraform and must be deleted by hand.
-
-## Cost (estimate only, us-east-2, on-demand, roughly 730 h/month)
-
-| Item | USD/month |
-|------|-----------|
-| t3.small | ~15 |
-| 30 GB gp3 | ~2.4 |
-| Public IPv4 / Elastic IP | ~3.7 |
-| Snapshots (incremental) | ~1-3 |
-| CloudFront (small traffic, free tier covers much) | ~0-2 |
-| Total, excluding model API usage | ~22-26 |
+Daily DLM snapshots cover the EC2 volume. Recover application records from
+RDS backups and artifacts from their recorded S3 versions. Follow the
+[production recovery guide](../../docs/WORKBENCH_PRODUCTION.md).
+Terraform blocks destruction of the database, bucket and private network.
+RDS deletion protection is also enabled.
 
 ## Known limits
 
-- Single instance and SQLite: no HA, deploys cause brief downtime, one writer.
+- One EC2 host and Single-AZ RDS. Deploys can cause brief downtime.
 - CloudFront origin read timeout is 60 s (the default quota ceiling; higher needs
   a quota request). The SSE endpoint `/runs/{id}/events` must send data (or a
   comment keepalive) at least every ~30-60 s or CloudFront closes it with a 504.

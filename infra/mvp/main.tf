@@ -89,6 +89,7 @@ data "aws_ssm_parameter" "al2023" {
 }
 
 resource "aws_instance" "app" {
+  depends_on             = [aws_iam_role_policy.production, aws_iam_role_policy.read_params, aws_s3_bucket_versioning.prod, aws_db_instance.prod]
   ami                    = data.aws_ssm_parameter.al2023.value
   instance_type          = var.instance_type
   subnet_id              = sort(data.aws_subnets.default.ids)[0]
@@ -96,6 +97,7 @@ resource "aws_instance" "app" {
   iam_instance_profile   = aws_iam_instance_profile.ec2.name
 
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
+    cloud_env                = file("${path.module}/cloud-env.sh")
     region                   = var.region
     repo_url                 = var.repo_url
     repo_branch              = var.repo_branch
@@ -129,8 +131,8 @@ resource "aws_instance" "app" {
   }
 
   lifecycle {
-    # Do not replace the instance (and its data) when a new AL2023 AMI ships.
-    ignore_changes = [ami]
+    # Bootstrap runs only on first boot. Deploy updates through the service.
+    ignore_changes = [ami, user_data]
   }
 }
 

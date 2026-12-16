@@ -14,7 +14,7 @@ refresh. It reads the SecureString `/census/production/db_url` and appends
 cloud configuration to the root-only Compose environment. Restore the
 regional CA bundle to `/opt/census/data/workbench/rds.pem` before starting.
 Use systemd for restarts. Running the base refresh alone discards cloud
-settings. The original MVP Terraform does not recreate these additions.
+settings. The [Terraform bootstrap](../infra/mvp/user_data.sh.tftpl) installs the hook and CA on new hosts. The database roles, schema and SecureString remain external to Terraform.
 
 After restart, check the public health and login routes, confirm that both
 containers use PostgreSQL and the same S3 prefix, and check worker ownership
