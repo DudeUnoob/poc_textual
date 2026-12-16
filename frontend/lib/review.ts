@@ -28,12 +28,27 @@ export type Claim = {
 type Common = { batch: Batch; snap: Snapshot; since: string; tab_id: string };
 type Row = { page: Page; line_number: number; row_url: string };
 export type Edit = Common &
-  Row & { mode: "form"; claim: Claim; histories: Record<number, Change[]>; all_fields: Draft[] };
+  Row & {
+    mode: "form";
+    claim: Claim;
+    histories: Record<number, Change[]>;
+    all_fields: Draft[];
+    pageLayout?: {
+      version: number;
+      fields: Record<string, { position: number; header: string; reading: string | null }>;
+    } | null;
+    expectsComparison?: boolean;
+    other?: { model: string; id: number; agrees: Record<string, boolean> } | null;
+  };
 export type View = Common & {
   mode: "view";
   page_id: number;
   line_number: number;
-  row: { page_number: number; holder_email: string | null; fields: (Field & { history: Change[] })[] };
+  row: {
+    page_number: number;
+    holder_email: string | null;
+    fields: (Field & { history: Change[] })[];
+  };
 };
 type Submission = Common &
   Row & {
@@ -79,7 +94,9 @@ export type Screen =
   | Refusal
   | Busy
   | (Common &
-      ({ mode: "empty" } | { mode: "shell"; heading: string; claim_fields: Record<string, number> }));
+      (
+        { mode: "empty" } | { mode: "shell"; heading: string; claim_fields: Record<string, number> }
+      ));
 
 export function useLease(claim: Claim) {
   const { csrf } = useSession();

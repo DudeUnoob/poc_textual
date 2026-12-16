@@ -16,11 +16,17 @@ export default function Password({ done, error }: { done: boolean; error?: strin
       ) : (
         <>
           {user.must_change_password && (
-            <Alert>You signed in with a temporary password. Choose a new password to continue.</Alert>
+            <Alert>
+              Enter the temporary password you just used to sign in, then choose a new password.
+            </Alert>
           )}
           <Alert>{error}</Alert>
           <Post to="/account/password" className="stack">
-            <PasswordInput label="Current password" name="current" first />
+            <PasswordInput
+              label={user.must_change_password ? "Temporary password" : "Current password"}
+              name="current"
+              first
+            />
             <PasswordInput label="New password (at least 12 characters)" name="new" />
             <PasswordInput label="Confirm new password" name="confirm" />
             <button>Change password</button>

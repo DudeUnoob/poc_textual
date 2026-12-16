@@ -1,260 +1,222 @@
-"""
-Compare extracted JSON records against human-cleaned XLSX ground truth.
-Produces field-level and row-level accuracy metrics.
+"""Compare one verified scan against a physical page in a cleaned workbook."""
+from __future__ import annotations
 
-Two things confirmed by directly running this pipeline against real data
-(see CLAUDE.md "VERIFIED Data Quality Findings" #5 and #7):
-
-1. Column names are NOT consistent across decades in the ground truth.
-   This script resolves fields by keyword classification rather than a fixed
-   column list, so it works whether the sheet says "Birthplace" or "Birth Place",
-   "Gender" or "Sex", etc.
-
-2. CRITICAL: a ground-truth workbook sheet (e.g. "Bastrop 11-2A") is not one
-   physical census page -- it is many physical pages concatenated end to end,
-   and Line Number resets to 1 at the start of every new physical page. A
-   naive `{line_number: row}` dict silently keeps only the LAST occurrence of
-   each line number and drops the rest, which will compare your extraction
-   against the wrong page entirely. This script splits the sheet into
-   physical-page blocks first and requires you to specify which page.
-"""
-import json
-import pandas as pd
 import argparse
-import sys
+from collections import defaultdict
+from contextlib import nullcontext
+import json
 from pathlib import Path
-from fuzzywuzzy import fuzz
+import re
+import sys
+from zipfile import is_zipfile
+
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paths import RESULTS_DIR
-from utils import HAS_LINE_NUMBER, COMPARE_FIELDS_1950, PRIORITY_FIELDS_1950
+from scoring import accuracy, classify_strategy, field_match, line_number, score
+from workbench.schema import SCHEMAS
 
-COMPARE_FIELDS_BY_YEAR = {1950: COMPARE_FIELDS_1950}
-PRIORITY_FIELDS_BY_YEAR = {1950: PRIORITY_FIELDS_1950}
-
-# Keyword → match strategy. Order matters: more specific keywords first.
-STRATEGY_KEYWORDS = [
-    (["race"], "exact"),
-    (["gender", "sex"], "exact"),
-    (["marital status"], "exact"),
-    (["age"], "numeric"),
-    (["dwelling number", "house number"], "numeric"),
-    (["surname", "given name", "first name", "last name"], "fuzzy_name"),
-    (["relation"], "fuzzy"),
-    (["birthplace", "birth place"], "fuzzy"),
-    (["occupation", "industry"], "fuzzy"),
-]
-
-# Threshold for the partial-credit "row_accuracy_at_80pct" metric: fraction of
-# compared fields that must match for a row to count, as an alternative to the
-# strict all-fields-must-match `row_accuracy`.
-ROW_ACCURACY_THRESHOLD = 0.8
-
-def classify_strategy(field_name: str) -> str:
-    fl = field_name.lower()
-    for keywords, strategy in STRATEGY_KEYWORDS:
-        if any(k in fl for k in keywords):
-            return strategy
-    return "fuzzy"  # default for anything else compared
+COMPARE_FIELDS_BY_YEAR = {year: s.fields for year, s in SCHEMAS.items()}
+PRIORITY_FIELDS_BY_YEAR = {year: s.priority_fields for year, s in SCHEMAS.items()}
+ROW_ACCURACY_THRESHOLD = .8
 
 
-def _norm(val) -> str:
-    if val is None or (isinstance(val, float) and pd.isna(val)):
-        return ""
-    return str(val).strip().lower()
-
-
-def field_match(ext_val, gt_val, strategy: str) -> bool:
-    e, g = _norm(ext_val), _norm(gt_val)
-    if e == "" and g == "":
-        return True
-    if e == "" or g == "":
-        return False
-    if strategy == "exact":
-        return e == g
-    if strategy in ("fuzzy", "fuzzy_name"):
-        threshold = 90 if strategy == "fuzzy_name" else 85
-        return fuzz.ratio(e, g) >= threshold
-    if strategy == "numeric":
-        try:
-            return abs(int(float(e)) - int(float(g))) <= 1
-        except (ValueError, TypeError):
-            return e == g
-    return e == g
+def _check_sheet(sheet):
+    if sheet.sheet_state != "visible":
+        raise ValueError("Hidden worksheet. Confirm the source before scoring.")
+    if sheet.merged_cells.ranges:
+        raise ValueError("Merged cells need manual mapping before scoring.")
+    if (any(r.hidden for r in sheet.row_dimensions.values())
+            or any(c.hidden for c in sheet.column_dimensions.values())
+            or sheet.auto_filter.filterColumn):
+        raise ValueError("Hidden or filtered rows or columns need manual verification.")
 
 
 def load_ground_truth(xlsx_path: str, sheet_name: str) -> pd.DataFrame:
-    return pd.read_excel(xlsx_path, sheet_name=sheet_name)
+    """Read literal cells, including 'None' and leading zeros. Reject ambiguous headings."""
+    path = Path(xlsx_path)
+    # For OOXML inspect visibility and formulas before the dataframe conversion.
+    source = (pd.ExcelFile(path, engine="openpyxl", engine_kwargs={"read_only": False, "data_only": False})
+              if path.is_file() and is_zipfile(path) else nullcontext(path))
+    with source as book:
+        if isinstance(book, pd.ExcelFile):
+            if sheet_name not in book.sheet_names:
+                raise ValueError(f"Unknown worksheet {sheet_name!r}")
+            sheet = book.book[sheet_name]
+            _check_sheet(sheet)
+        frame = pd.read_excel(book, sheet_name=sheet_name, header=None, dtype=object,
+                              keep_default_na=False)
+        if frame.empty:
+            raise ValueError("Empty ground-truth sheet")
+        # Read the unmodified header before pandas can disambiguate duplicate names.
+        if list(frame.columns) == list(range(len(frame.columns))):
+            headings = list(frame.iloc[0])
+            if any(not isinstance(c, str) or not c.strip() or c.startswith("=") for c in headings):
+                raise ValueError("Blank or invalid heading. Map all columns before scoring.")
+            frame = frame.iloc[1:].reset_index(drop=True)
+            frame.columns = [c.strip() for c in headings]
+        if len(set(str(c).strip().casefold() for c in frame.columns)) != len(frame.columns):
+            raise ValueError("Duplicate headings. Resolve field mappings before scoring.")
+        if isinstance(book, pd.ExcelFile):
+            # Cached formula results and spreadsheet error cells can masquerade as blanks.
+            issues = {}
+            for row in sheet.iter_rows(min_row=2, max_row=len(frame)+1, max_col=len(frame.columns)):
+                for cell in row:
+                    if cell.data_type in {"f", "e"}:
+                        issues[cell.row-2, frame.columns[cell.column-1]] = cell.coordinate
+                    elif (cell.data_type == "n" and cell.value is not None
+                          and re.fullmatch(r"00+", cell.number_format)):
+                        # An explicit zero-padding format is part of the printed identifier.
+                        frame.iat[cell.row-2, cell.column-1] = str(cell.value).zfill(len(cell.number_format))
+            frame.attrs["issues"] = issues
+    return frame
 
 
 def find_line_number_column(columns) -> str | None:
-    for c in columns:
-        if c and str(c).strip().lower() == "line number":
-            return c
-    return None
+    candidates = [c for c in columns if str(c).strip().casefold() == "line number"]
+    if len(candidates) > 1:
+        raise ValueError("Duplicate Line Number columns")
+    return candidates[0] if candidates else None
 
 
-def split_into_physical_pages(gt_df: pd.DataFrame, line_col: str) -> list[pd.DataFrame]:
-    """
-    A ground-truth sheet concatenates many physical census pages. Line Number
-    resets to 1 at the start of each new page -- detect those resets and
-    split accordingly. Returns a list of DataFrames, one per physical page,
-    in original sheet order (page 1 first).
-    """
-    line_numbers = pd.to_numeric(gt_df[line_col], errors="coerce")
-    page_starts = [0]
-    for i in range(1, len(line_numbers)):
-        prev, curr = line_numbers.iloc[i - 1], line_numbers.iloc[i]
-        if pd.notna(curr) and curr == 1 and (pd.isna(prev) or prev != 1):
-            page_starts.append(i)
-    page_starts.append(len(gt_df))
+def _blocks(frame, line_col, year=None):
+    """Allow a reset to 1. Other reversals and mixed A/B sides need explicit ranges."""
+    if frame.empty:
+        raise ValueError("Empty truth page")
+    if not line_col or line_col not in frame:
+        raise ValueError("No Line Number column. Confirm an alternate alignment.")
+    first = 0
+    previous = None
+    side = {1900: 50, 1910: 50, 1920: 50, 1930: 50, 1940: 40}.get(year)
+    for i, value in enumerate(frame[line_col]):
+        try:
+            current = line_number(value)
+        except ValueError as exc:
+            raise ValueError(f"Invalid Line Number at Excel row {i+2}. Verify the data-row range.") from exc
+        if previous is not None:
+            if current == 1 and previous != 1:
+                yield first, i
+                first = i
+            elif current <= previous or (side and previous <= side < current):
+                raise ValueError(f"Duplicate line or ambiguous boundary at Excel row {i+2} "
+                                 f"({previous} to {current}). Supply a verified data-row range.")
+        previous = current
+    yield first, len(frame)
 
-    pages = []
-    for start, end in zip(page_starts, page_starts[1:]):
-        pages.append(gt_df.iloc[start:end].reset_index(drop=True))
-    return pages
+
+def split_into_physical_pages(gt_df: pd.DataFrame, line_col: str, year=None) -> list[pd.DataFrame]:
+    return [gt_df.iloc[start:end].reset_index(drop=True)
+            for start, end in _blocks(gt_df, line_col, year)]
 
 
-def compare(extracted_json: str, gt_xlsx: str, gt_sheet: str, year: int,
-            physical_page: int) -> tuple[dict, list]:
-    """
-    Compare extracted records against ONE physical page of ground truth.
+def check_year(year):
+    if str(year) == "1860":
+        raise ValueError("1860 requires verified household and family alignment. No printed line join.")
 
-    physical_page: 1-indexed physical page number within gt_sheet, matching
-    the "Sheet Number" printed/handwritten on your source scan image. Page 1
-    is the first physical page in the sheet, not necessarily "Enumeration
-    District X sheet 1" -- always cross-check against the scan itself.
-    """
-    with open(extracted_json) as f:
-        data = json.load(f)
-    records = data["records"]
-    extraction_diag = data.get("diagnostics", {})
 
-    gt_df = load_ground_truth(gt_xlsx, gt_sheet)
-
-    if not HAS_LINE_NUMBER.get(year, True):
-        raise ValueError(
-            f"{year} sheets have no Line Number column (confirmed absent in "
-            f"all 1860 sheets). Row alignment needs a different key for this "
-            f"decade -- do not assume line-number join will work."
-        )
-
-    line_col = find_line_number_column(gt_df.columns)
+def reference_page(frame, physical_page, year=None, gt_row_start=None, gt_row_count=None, fields=None):
+    """Return a single checked block, its zero-based offset and known total page count."""
+    check_year(year)
+    if type(physical_page) is not int or physical_page < 1:
+        raise ValueError("Specify a positive ground-truth page number")
+    line_col = find_line_number_column(frame.columns)
     if line_col is None:
-        raise ValueError(f"No 'Line Number' column found in sheet '{gt_sheet}'.")
-
-    pages = split_into_physical_pages(gt_df, line_col)
-    if not (1 <= physical_page <= len(pages)):
-        raise ValueError(
-            f"physical_page={physical_page} out of range -- sheet '{gt_sheet}' "
-            f"contains {len(pages)} physical pages (1..{len(pages)})."
-        )
-    page_df = pages[physical_page - 1]
-
-    gt_records = page_df.to_dict(orient="records")
-    ext_by_line = {int(r["Line Number"]): r for r in records if r.get("Line Number") is not None}
-    gt_by_line = {int(r[line_col]): r for r in gt_records if r.get(line_col) is not None}
-
-    allowlist = COMPARE_FIELDS_BY_YEAR.get(year)
-    if allowlist:
-        compare_columns = [c for c in allowlist if c in page_df.columns]
+        raise ValueError("No Line Number column. Confirm an alternate alignment.")
+    total = None
+    if gt_row_start is not None or gt_row_count is not None:
+        if (type(gt_row_start) is not int or type(gt_row_count) is not int
+                or min(gt_row_start, gt_row_count) < 1 or gt_row_start+gt_row_count-1 > len(frame)):
+            raise ValueError("Invalid explicit ground-truth data-row range")
+        start = gt_row_start-1
+        end = start+gt_row_count
+        keys = [line_number(v) for v in frame.iloc[start:end][line_col]]
+        if any(b <= a for a, b in zip(keys, keys[1:])):
+            raise ValueError("Duplicate or reordered lines within the selected data-row range")
     else:
-        extracted_keys = {k for r in records for k in r if k != line_col}
-        compare_columns = [c for c in page_df.columns if c and c != line_col and c in extracted_keys]
+        chosen = None
+        try:
+            for count, block in enumerate(_blocks(frame, line_col, year), 1):
+                if count == physical_page:
+                    chosen = block
+            total = count
+        except ValueError:
+            # Later ambiguity cannot shift a page already closed by a clear reset.
+            if chosen is None:
+                raise
+        if chosen is None:
+            raise ValueError("Ground truth page out of range")
+        start, end = chosen
+    for (index, field), address in frame.attrs.get("issues", {}).items():
+        if start <= index < end and (fields is None or field in fields or field == line_col):
+            raise ValueError(f"Formula or error in reference cell {address}. Verify a literal value.")
+    page = frame.iloc[start:end].rename(columns={line_col: "Line Number"})
+    return page.to_dict(orient="records"), start, total
 
-    priority_fields = PRIORITY_FIELDS_BY_YEAR.get(year, [])
+
+def compare(extracted_json: str, gt_xlsx: str, gt_sheet: str, year: int, physical_page: int,
+            *, fields=None, gt_row_start=None, gt_row_count=None) -> tuple[dict, list]:
+    """Score the declared schema, independent of which keys a model happened to return."""
+    check_year(year)
+    data = json.loads(Path(extracted_json).read_text(encoding="utf-8-sig"))
+    if data.get("census_year", year) != year:
+        raise ValueError("Extraction year differs from the reference year")
+    frame = load_ground_truth(gt_xlsx, gt_sheet)
+    if fields is None:
+        fields = [c for c in COMPARE_FIELDS_BY_YEAR.get(year, []) if c in frame.columns]
+    truth, start, total = reference_page(frame, physical_page, year, gt_row_start, gt_row_count, fields)
+    metrics, cells = score(data, truth, fields)
+    by_line = defaultdict(dict)
+    by_field = defaultdict(list)
+    for cell in cells:
+        by_field[cell["field"]].append(cell)
+        by_line[cell["line"]][cell["field"]] = cell
     results = []
-    field_scores = {c: [] for c in compare_columns}
-    priority_scores = {c: [] for c in compare_columns if c in priority_fields}
-
-    for line_num in sorted(gt_by_line.keys()):
-        gt_row = gt_by_line[line_num]
-        ext_row = ext_by_line.get(line_num, {})
-
-        row_result = {"line_number": line_num, "all_match": True, "fields": {}}
-        n_fields = 0
-        n_matched = 0
-
-        for field in compare_columns:
-            strategy = classify_strategy(field)
-            gt_val = gt_row.get(field)
-            ext_val = ext_row.get(field)
-            matched = field_match(ext_val, gt_val, strategy)
-
-            row_result["fields"][field] = {
-                "extracted": ext_val, "ground_truth": gt_val,
-                "match": matched, "strategy": strategy
-            }
-            field_scores[field].append(matched)
-            if field in priority_scores:
-                priority_scores[field].append(matched)
-            if not matched:
-                row_result["all_match"] = False
-            n_fields += 1
-            if matched:
-                n_matched += 1
-
-        row_result["fields_matched"] = n_matched
-        row_result["fields_total"] = n_fields
-        row_result["field_match_rate"] = n_matched / n_fields if n_fields else 1.0
-
-        results.append(row_result)
-
-    n = len(results)
-    priority_scored = {f: sum(s) / len(s) for f, s in priority_scores.items() if s}
-    metrics = {
-        "census_year": year,
-        "sheet": gt_sheet,
-        "physical_page": physical_page,
-        "total_physical_pages_in_sheet": len(pages),
-        "rows_compared": n,
-        "row_accuracy": sum(r["all_match"] for r in results) / n if n else 0,
-        "avg_row_field_match_rate": (
-            sum(r["field_match_rate"] for r in results) / n if n else 0
-        ),
-        "row_accuracy_at_80pct": (
-            sum(1 for r in results if r["field_match_rate"] >= ROW_ACCURACY_THRESHOLD) / n
-            if n else 0
-        ),
-        "field_accuracy": {
-            f: (sum(scores) / len(scores) if scores else None)
-            for f, scores in field_scores.items()
-        },
-    }
-    scored_fields = {k: v for k, v in metrics["field_accuracy"].items() if v is not None}
-    metrics["overall_field_accuracy"] = (
-        sum(scored_fields.values()) / len(scored_fields) if scored_fields else 0
-    )
-    metrics["priority_field_accuracy"] = (
-        sum(priority_scored.values()) / len(priority_scored) if priority_scored else 0
-    )
-    metrics["fields_compared"] = compare_columns
-
-    # Extraction coverage diagnostics (from the Gemini pipeline, if present).
-    expected = extraction_diag.get("expected_lines") or []
-    missing = extraction_diag.get("missing_lines") or []
-    metrics["extraction_coverage"] = (
-        (len(expected) - len(missing)) / len(expected) if expected else None
-    )
-    metrics["missing_lines"] = missing
-    metrics["missing_row_rate"] = (len(missing) / len(expected)) if expected else None
-    metrics["retry_attempted"] = extraction_diag.get("retry_attempted", False)
-    metrics["retry_recovered_lines"] = extraction_diag.get("retry_recovered_lines", [])
-    metrics["illegible_lines"] = extraction_diag.get("illegible_lines", [])
-
+    for line, group in by_line.items():
+        matched = sum(c["match"] for c in group.values())
+        results.append({
+            "line_number": line, "row_status": next(iter(group.values()))["row_status"],
+            "fields": group, "all_match": matched == len(fields),
+            "all_exact": all(c["normalized_exact_match"] for c in group.values()),
+            "fields_matched": matched, "fields_total": len(fields),
+            "field_match_rate": matched / len(fields),
+        })
+    priority = [c for c in cells if c["field"] in PRIORITY_FIELDS_BY_YEAR.get(year, [])]
+    diag = data.get("diagnostics", {})
+    metrics.update({
+        "census_year": year, "sheet": gt_sheet, "physical_page": physical_page,
+        "gt_row_start": start+1, "gt_row_count": len(truth), "total_physical_pages_in_sheet": total,
+        "fields_compared": fields, "rows_compared": len(results),
+        "unscored_reference_fields": [c for c in frame.columns if c not in fields
+                                      and str(c).casefold() != "line number"],
+        "field_accuracy": {f: accuracy(group) for f, group in by_field.items()},
+        "field_exact_accuracy": {f: accuracy(group, "normalized_exact_match") for f, group in by_field.items()},
+        "overall_field_accuracy": metrics["cell_accuracy"], "priority_field_accuracy": accuracy(priority),
+        "avg_row_field_match_rate": metrics["cell_accuracy"],
+        "row_accuracy_at_80pct": sum(r["field_match_rate"] >= ROW_ACCURACY_THRESHOLD for r in results)/len(results),
+        "extraction_coverage": metrics["row_recall"],
+        "missing_row_rate": metrics["missing_rows"]/metrics["truth_rows"],
+        "retry_attempted": diag.get("retry_attempted", False),
+        "retry_recovered_lines": diag.get("retry_recovered_lines", []),
+        "illegible_lines": diag.get("illegible_lines", []),
+    })
     return metrics, results
 
 
 def print_report(metrics: dict):
     print(f"\n{'='*55}")
     print(f"  ACCURACY REPORT — {metrics['census_year']} Census, sheet '{metrics['sheet']}',"
-          f" page {metrics['physical_page']}/{metrics['total_physical_pages_in_sheet']}")
+          f" page {metrics['physical_page']}/{metrics['total_physical_pages_in_sheet'] or '?'}")
     print(f"{'='*55}")
     print(f"  Rows compared:          {metrics['rows_compared']}")
     print(f"  Row-level accuracy:     {metrics['row_accuracy']:.1%}")
     print(f"  Avg per-row field match:  {metrics['avg_row_field_match_rate']:.1%}")
     print(f"  Row accuracy @{ROW_ACCURACY_THRESHOLD:.0%} fields: {metrics['row_accuracy_at_80pct']:.1%}")
-    print(f"  Overall field accuracy: {metrics['overall_field_accuracy']:.1%}")
+    print(f"  Tolerant field accuracy: {metrics['overall_field_accuracy']:.1%}")
+    print(f"  Exact field accuracy    {metrics['exact_accuracy']:.1%} over {metrics['cells_scored']} cells")
+    if metrics["nonblank_exact_accuracy"] is not None:
+        print(f"  Nonblank exact accuracy {metrics['nonblank_exact_accuracy']:.1%} over {metrics['nonblank_scored']} cells")
+    print(f"  Missing rows {metrics['missing_rows']} · Extra rows {metrics['extra_rows']}")
     if metrics.get("priority_field_accuracy") is not None:
         print(f"  Priority field accuracy:  {metrics['priority_field_accuracy']:.1%}")
     print(f"  (Compared {len(metrics.get('fields_compared', []))} extracted fields)")
@@ -282,14 +244,18 @@ if __name__ == "__main__":
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--page", type=int, required=True,
                         help="1-indexed physical page within --sheet, matching your scan")
+    parser.add_argument("--fields", nargs="+", help="Required scored columns. Quote multi-word names.")
+    parser.add_argument("--gt-row-start", type=int, help="Verified first data row, excluding header")
+    parser.add_argument("--gt-row-count", type=int)
     parser.add_argument("--save", default=str(RESULTS_DIR / "comparison.json"))
     args = parser.parse_args()
 
     metrics, results = compare(args.extracted, args.ground_truth, args.sheet,
-                                args.year, args.page)
+                                args.year, args.page, fields=args.fields,
+                                gt_row_start=args.gt_row_start, gt_row_count=args.gt_row_count)
     print_report(metrics)
 
     Path(args.save).parent.mkdir(parents=True, exist_ok=True)
     with open(args.save, "w") as f:
-        json.dump({"metrics": metrics, "results": results}, f, indent=2)
+        json.dump({"metrics": metrics, "results": results}, f, indent=2, default=str)
     print(f"  Detailed results → {args.save}")

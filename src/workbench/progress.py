@@ -85,6 +85,9 @@ def run_snapshot(session: Session, run: ExtractionRun) -> dict:
         "completed_pages": completed_pages,
         "percent": percent,
         "current_page": progress.get("current_page"),
+        "last_saved_page": progress.get("last_saved_page"),
+        "last_saved_at": progress.get("last_saved_at"),
+        "uncertain_billing": bool(progress.get("uncertain_billing")),
         "current_filename": progress.get("current_filename"),
         "current_pass": progress.get("current_pass"),
         "api_attempt": progress.get("api_attempt"),
@@ -112,6 +115,16 @@ def classify_failure(error: str | None) -> dict | None:
     if not error:
         return None
     lowered = error.casefold()
+    if lowered.startswith("uncertain provider charge"):
+        return {"kind": "uncertain_billing", "message": "No saved response confirms whether this page was billed.",
+                "action_required": "Check provider history for this page before resuming. Retrying can incur another charge."}
+    if lowered.startswith("invalid checkpoint"):
+        return {"kind": "checkpoint", "message": "The saved page could not be verified.",
+                "action_required": "Have an administrator inspect the saved response and provider history before retrying. "
+                                   "A damaged or mismatched file blocks automatic retries."}
+    if lowered.startswith("the batch manifest changed"):
+        return {"kind": "manifest", "message": "The scan list or numbering changed.",
+                "action_required": "Check the current page order and start a new run."}
     if 'no census records returned' in lowered:
         return {"kind": "empty_page", "message": "No census rows were found on this scan.",
                 "action_required": "Open the current file in the page manifest. If it is a title or blank page, "

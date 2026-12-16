@@ -44,8 +44,7 @@ SCHEMAS = {
 }
 
 
-# Only Form P1 has measured crop geometry. For earlier forms keep the
-# original printed numbers (including 51–100) and show the entire scan.
+# Printed identifiers can reach 100. Physical row geometry lives in row_grid.
 _CORE = ["Dwelling Number", "Family Number", "Surname", "Given Name",
          "Relation to Head of House", "Relationship", "Relation to Head",
          "Race", "Gender", "Sex", "Age", "Marital Status", "Birth Place",

@@ -21,7 +21,7 @@ from validate import validate_records
 
 from .config import (EXPORTS_DIR, MIN_CALIBRATION_SAMPLES, PRECISION_TARGET,
                      RUNS_DIR, SAMPLE_RATE, STORAGE_DIR)
-from .db import (AuditEvent, Batch, BatchMember, CalibrationBand, Export, ExtractionRun, FieldCandidate,
+from .db import (AuditEvent, Batch, BatchMember, CalibrationBand, Export, ExtractionRun, FieldCandidate, FormRun, LayoutSource,
                  Page, PendingRemoval, ReviewDecision, ReviewLease, User, write_tx)
 from .schema import get_schema
 
@@ -42,6 +42,8 @@ def can_delete_draft(session: Session, batch: Batch, actor: User) -> bool:
     if batch.review_run_id is not None:
         return False
     return not any(session.scalar(query.limit(1)) for query in (
+        select(FormRun.id).join(LayoutSource, LayoutSource.id == FormRun.source_id)
+        .join(Page, Page.id == LayoutSource.page_id).where(Page.batch_id == batch.id),
         select(ExtractionRun.id).where(ExtractionRun.batch_id == batch.id,
                                       ExtractionRun.status.not_in(("completed", "failed", "cancelled"))),
         select(Export.id).where(Export.batch_id == batch.id),
@@ -204,6 +206,11 @@ def update_page_manifest(page: Page, page_number: int | None, kind: str, *,
         raise ValueError("Census pages require a positive physical page number.")
     batch = page.batch
     changed = (page.page_number, page.kind) != (page_number, kind)
+    if (changed and session is not None and batch is not None
+            and session.scalar(select(ExtractionRun.id).where(
+                ExtractionRun.batch_id == batch.id,
+                ExtractionRun.status.in_(("queued", "running", "cancel_requested"))).limit(1))):
+        raise ManifestLocked("Wait for extraction to finish before changing page assignments.")
     if changed and batch is not None and batch.review_run_id is not None:
         if not batch.manifest_unlocked:
             raise ManifestLocked("Locked: review has started on this batch. An admin can unlock the page manifest.")
@@ -554,7 +561,8 @@ def _discard_export(session: Session, export_id: int) -> None:
         session.execute(delete(Export).where(Export.id == export_id))
 
 
-def create_export(session: Session, batch: Batch) -> Export:
+def create_export(session: Session, batch: Batch, *, approve_by: User | None = None,
+                  signature: str = "") -> Export:
     """Write a new export version for the batch's review run (D12.2).
 
     The version row is reserved and committed first, files go to ``vNNN.tmp/`` and are
@@ -576,7 +584,17 @@ def create_export(session: Session, batch: Batch) -> Export:
         # Keep the review source and its decisions in one SQLite read snapshot.
         session.connection().exec_driver_sql("BEGIN")
         session.refresh(batch)
-        summary = _write_export_files(session, batch, version, staging, _canonical_value)
+        from .coverage import report
+        checks = report(session, batch, verify=approve_by is not None)
+        if approve_by is not None:
+            if approve_by.role != "admin":
+                raise PermissionError("Only an administrator can approve a release.")
+            if checks["blockers"]:
+                raise ValueError(" ".join(checks["blockers"]))
+            if not signature or signature != checks["signature"]:
+                raise ValueError("Review changed. Recheck coverage before approving.")
+        summary = _write_export_files(session, batch, version, staging, _canonical_value, checks, approve_by)
+        summary["files"] = {p.name: sha256_file(p) for p in staging.iterdir()}
         if final.exists():  # left by an older build that crashed before recording its row
             final.rename(final.with_name(f"{final.name}.orphan-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"))
         for artifact in staging.iterdir():
@@ -591,6 +609,9 @@ def create_export(session: Session, batch: Batch) -> Export:
         with write_tx(session):
             stored = session.get(Export, export_id)
             stored.summary = summary
+            if approve_by:
+                record_audit(session, actor=approve_by, action="release_approved", target=f"export:{export_id}",
+                             after={"signature": signature, "batch_id": batch.id, "files": summary["files"]})
         return stored
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -598,10 +619,17 @@ def create_export(session: Session, batch: Batch) -> Export:
         raise
 
 
-def _write_export_files(session: Session, batch: Batch, version: int, target: Path, canonical) -> dict:
+def _write_export_files(session: Session, batch: Batch, version: int, target: Path, canonical,
+                        checks: dict, approve_by: User | None) -> dict:
     schema = get_schema(batch.census_year)
     review_run_id = review_run_id_for(session, batch.id)
-    pages = session.scalars(select(Page).where(Page.batch_id == batch.id).options(joinedload(Page.candidates).joinedload(FieldCandidate.decisions)).order_by(Page.page_number)).unique().all()
+    run = session.get(ExtractionRun, review_run_id) if review_run_id is not None else None
+    mappings = (run.config or {}).get("page_schemas", {}) if run else {}
+    pages = session.scalars(select(Page).where(Page.batch_id == batch.id).options(
+        joinedload(Page.candidates.and_(FieldCandidate.run_id == review_run_id)).joinedload(
+            FieldCandidate.decisions)).order_by(Page.page_number)).unique().all()
+    fields = list(dict.fromkeys(name for page in pages if page.kind == "census"
+                                for name in mappings.get(str(page.id), {}).get("fields", schema.fields)))
     rows: list[dict] = []
     audit: list[dict] = []
     unresolved = 0
@@ -628,14 +656,40 @@ def _write_export_files(session: Session, batch: Batch, version: int, target: Pa
             })
         for line, values in sorted(by_line.items()):
             row = {"Page Number": page.page_number, "Line Number": line}
-            row.update({field: values.get(field) for field in schema.fields})
+            row.update({field: values.get(field) for field in fields})
             rows.append(row)
+    prefix = "approved" if approve_by else "draft"
     pd.DataFrame([{key: _csv_safe(value) for key, value in row.items()} for row in rows]).to_csv(
-        target / "reviewed_records.csv", index=False)
-    _write_literal_xlsx(target / "reviewed_records.xlsx", rows)
-    (target / "reviewed_records.json").write_text(json.dumps(rows, indent=2, default=str))
+        target / f"{prefix}_records.csv", index=False)
+    _write_literal_xlsx(target / f"{prefix}_records.xlsx", rows)
+    (target / f"{prefix}_records.json").write_text(json.dumps(rows, indent=2, default=str))
+    outcomes = {(a["page_id"], a["line_number"], a["field"]): a for a in audit}
+    with (target / f"{prefix}_status.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["Page ID", "Page Number", "Line Number", "Field", "Outcome", "Review status"])
+        for page in checks["pages"]:
+            for line in sorted(set(page["expected"]) | set(page["observed"])):
+                for field in page["fields"]:
+                    entry = outcomes.get((page["page_id"], line, field))
+                    status = entry["status"] if entry else ""
+                    if line in page["excluded"]:
+                        outcome = "excluded"
+                    elif not entry:
+                        outcome = "missing"
+                    elif status == "unreadable":
+                        outcome = "unreadable"
+                    elif status not in FINAL_STATUSES | {"auto_accepted"}:
+                        outcome = "pending"
+                    else:
+                        outcome = "blank" if entry["canonical_value"] in (None, "") else "transcribed"
+                    writer.writerow([page["page_id"], page["number"], line, _csv_safe(field), outcome, status])
     summary = {"batch_id": batch.id, "extraction_run_id": review_run_id, "version": version, "created_at": datetime.utcnow().isoformat(), "rows": len(rows), "unresolved_fields": unresolved, "schema_year": batch.census_year,
                "batch_name": batch.name, "state": batch.state, "county": batch.county,
                "enumeration_district": batch.enumeration_district}
-    (target / "audit.json").write_text(json.dumps({"summary": summary, "fields": audit}, indent=2, default=str))
+    if mappings:
+        summary["page_schemas"] = mappings
+    summary.update(status=prefix, approved_by=approve_by.id if approve_by else None,
+                   coverage_signature=checks["signature"], blockers=checks["blockers"])
+    (target / "audit.json").write_text(json.dumps({"summary": summary, "coverage": checks, "fields": audit},
+                                                  indent=2, default=str))
     return summary

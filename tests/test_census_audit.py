@@ -53,3 +53,31 @@ def test_numeric_thresholds_penalize_extra_predictions_and_keep_missing_rows_vis
     assert row['missing_truth_rows']==1
     assert result['overview'][0]['observations']==3
     assert result['overview'][0]['correct']==1 and result['overview'][0]['discrepancies']==2
+    masked = result['masked_validation']
+    assert {r['dimension'] for r in masked} == {'field', 'page', 'reference_race', 'reference_gender'}
+    assert [r['group'] for r in masked if r['dimension']=='reference_race'] == ['Unknown']
+    assert all(r['cells_scored']==3 and r['nonblank_scored']==2 for r in masked)
+    assert all(r['row_recall']==.5 and r['nonblank_exact_accuracy']==.5 for r in masked)
+    assert all(x not in json.dumps(masked) for x in ('Jones', 'Smith', payload['model'], 'scan.png'))
+
+
+def test_audit_rescores_missing_keys_and_groups_by_reference_value(tmp_path, monkeypatch):
+    import json
+    import pandas as pd
+    import census_audit as audit
+    frame = pd.DataFrame({'Line Number': [1, 2], 'Age': [None, 0], 'Race': ['A', 'B']})
+    monkeypatch.setattr(audit.pd, 'read_excel', lambda *a, **k: frame)
+    path = tmp_path / 'result.json'
+    path.write_text(json.dumps({'records': [{'Line Number': 1}, {'Line Number': 2, 'Age': 0}],
+                                'image_sha256': 'x', 'model': 'reader', 'prompt_sha256': 'prompt'}))
+    job = {'year': 1880, 'image': 'scan', 'workbook': 'test.xlsx', 'sheet': 'test',
+           'gt_page': 1, 'fields': ['Age']}
+    summary = {'job': 1, 'model': 'reader', 'year': 1880, 'image': 'scan', 'artifact': str(path)}
+    result = audit.build({'plan': {'jobs': [job]}, 'summary': [summary], 'cells': [],
+                          'notes': [], 'failures': [], 'created_utc': 'test'})
+    assert not result['cells'][0]['normalized_exact_match']
+    assert result['cells'][0]['discrepancy_type'] == 'missing_field'
+    assert result['overview'][0]['exact_accuracy'] == .5
+    assert result['overview'][0]['nonblank_exact_accuracy'] == 1
+    race = {r['group']: r for r in result['masked_validation'] if r['dimension']=='reference_race'}
+    assert race['A']['exact_accuracy'] == 0 and race['B']['exact_accuracy'] == 1

@@ -4,15 +4,14 @@ import argparse
 import csv
 import hashlib
 import json
-import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 import pandas as pd
-from compare import split_into_physical_pages
-from fuzzywuzzy.fuzz import ratio
+from compare import check_year, load_ground_truth, reference_page, split_into_physical_pages
+from scoring import cell_metrics, clean, matches, score, validate_fields
 from portkey_extract import DEFAULT_MODEL, COMPARISON_MODEL, extract, request_json
 from provider_config import get_provider_config
 import pearl_extract
@@ -21,60 +20,6 @@ CORE = ['Surname', 'Given Name', 'Race', 'Gender', 'Sex', 'Age',
         'Relationship', 'Relation to Head of House', 'Relation to Head',
         'Birth Place', 'Birthplace', 'Occupation', 'Industry',
         "Father's Birthplace", "Mother's Birthplace"]
-
-
-def clean(value):
-    return None if value is None or (isinstance(value, float) and math.isnan(value)) else value
-
-
-def matches(field, a, b):
-    a, b = clean(a), clean(b)
-    if a is None or b is None:
-        return a is None and b is None
-    a, b = str(a).strip().casefold(), str(b).strip().casefold()
-    if field == 'Age':
-        try: return abs(float(a)-float(b)) <= 1
-        except ValueError: return a == b
-    if field in ('Race', 'Gender', 'Sex'): return a == b
-    return ratio(a, b) >= (85 if field in ('Surname', 'Given Name') else 85)
-
-
-def score(payload, truth, fields):
-    """Fixed denominators; extra and missing rows count as errors, never disappear."""
-    truth = [{k: clean(v) for k, v in r.items()} for r in truth]
-    def keyed(rows):
-        out = {}
-        for row in rows:
-            line = row.get('Line Number')
-            if line is None or float(line) != int(float(line)):
-                raise ValueError('Invalid ground truth/extraction line number')
-            line = int(float(line))
-            if line in out: raise ValueError('Duplicate line numbers: fix page alignment before scoring')
-            out[line] = row
-        return out
-    gt, pred = keyed(truth), keyed(payload['records'])
-    if not gt: raise ValueError('Empty truth page')
-    conf = {r['line_number']: r['fields'] for r in payload.get('confidence', [])}
-    raw = keyed(payload.get('raw_records', payload['records']))
-    cells, row_ok = [], []
-    for line in sorted(gt.keys() | pred.keys()):
-        row_matches = []
-        for field in fields:
-            a, b = pred.get(line, {}).get(field), gt.get(line, {}).get(field)
-            ok = line in gt and line in pred and matches(field, a, b)
-            row_matches.append(ok)
-            cells.append({'line': line, 'field': field, 'raw': raw.get(line, {}).get(field),
-                'extracted': a, 'ground_truth': b, 'match': ok,
-                'row_status': 'extra' if line not in gt else 'missing' if line not in pred else 'aligned',
-                'model_confidence': conf.get(line, {}).get(field, 'unknown'),
-                'truth_nonblank': b not in (None, ''),
-                'review': not ok or conf.get(line, {}).get(field, 'unknown') != 'high'})
-        row_ok.append(all(row_matches))
-    n = len(gt.keys() | pred.keys())
-    return {'truth_rows':len(gt), 'extracted_rows':len(pred), 'missing_rows':len(gt.keys()-pred.keys()),
-            'extra_rows':len(pred.keys()-gt.keys()), 'matched_rows':sum(row_ok), 'rows_scored':n,
-            'correct_cells':sum(c['match'] for c in cells), 'cells_scored':len(cells),
-            'row_accuracy':sum(row_ok)/n, 'cell_accuracy':sum(c['match'] for c in cells)/len(cells)}, cells
 
 
 def csv_write(path, rows):
@@ -90,36 +35,42 @@ def csv_write(path, rows):
 
 
 def truth_for(job):
-    df = pd.read_excel(job['workbook'], sheet_name=job['sheet'])
-    if 'gt_row_start' in job or 'gt_row_count' in job:
-        start, count = job.get('gt_row_start'), job.get('gt_row_count')
-        if not isinstance(start, int) or not isinstance(count, int) or start < 1 or count < 1 or start+count-1 > len(df):
-            raise ValueError('Invalid explicit ground-truth data-row range')
-        return df.iloc[start-1:start-1+count].to_dict('records')
-    pages = split_into_physical_pages(df, 'Line Number')
-    if job['gt_page'] > len(pages): raise ValueError('Ground truth page out of range')
-    return pages[job['gt_page']-1].to_dict('records')
+    check_year(job.get('year'))
+    frame = load_ground_truth(job['workbook'], job['sheet'])
+    if ('gt_row_start' in job) != ('gt_row_count' in job):
+        raise ValueError('Invalid explicit ground-truth data-row range')
+    return reference_page(frame, job['gt_page'], job.get('year'), job.get('gt_row_start'),
+                          job.get('gt_row_count'), job.get('fields'))[0]
 
 
 def prepare(year, images, sheet, output):
+    check_year(year)
     workbook = ROOT / 'data/ground_truth' / f'Bastrop County {year} Clean.xlsx'
-    df = pd.read_excel(workbook, sheet_name=sheet)
-    if 'Line Number' not in df: raise ValueError('This workflow needs printed line numbers; 1860 is unsupported.')
-    pages = split_into_physical_pages(df, 'Line Number')
+    df = load_ground_truth(workbook, sheet)
+    pages = split_into_physical_pages(df, 'Line Number', year)
+    fields = [f for f in CORE if f in df.columns]
+    validate_fields(fields)
+    workbook_hash = hashlib.sha256(workbook.read_bytes()).hexdigest()
     files = sorted(p for p in Path(images).resolve().iterdir() if p.suffix.lower() in ('.jpg','.jpeg','.png','.tif','.tiff'))
     if not files: raise ValueError('No images found; unzip the archive first.')
     plan = {'version':1, 'models':[DEFAULT_MODEL, COMPARISON_MODEL], 'jobs':[
         {'year':year,'image':str(p),'workbook':str(workbook),'sheet':sheet,
-         'gt_page':None,'alignment_verified':False, 'fields':[f for f in CORE if f in df.columns]}
+         'gt_page':None,'alignment_verified':False, 'fields':fields,
+         'workbook_sha256':workbook_hash,'image_sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
         for p in files]}
     output.parent.mkdir(parents=True,exist_ok=True)
     output.write_text(json.dumps(plan,indent=2))
     anchors=[]
     for i,page in enumerate(pages,1):
-        for row in page.head(3).to_dict('records'):
+        for row in page.iloc[sorted({0, len(page)//2, len(page)-1})].to_dict('records'):
             anchors.append({'gt_page':i,**{f:clean(row.get(f)) for f in ['Line Number','Surname','Given Name','Age']}})
     csv_write(output.with_suffix('.anchors.csv'), anchors)
     print(f'Created {output}; verify names against anchors, set gt_page and alignment_verified=true for test pages. Remove unselected jobs.')
+
+
+def _fingerprints(job):
+    return {name: hashlib.sha256(Path(job[name]).read_bytes()).hexdigest()
+            for name in ('image', 'workbook')}
 
 
 def run(plan_path, output, execute=False, limit=3):
@@ -131,19 +82,20 @@ def run(plan_path, output, execute=False, limit=3):
         if model.startswith(pearl_extract.PREFIX) and not pearl_extract.base_model(model).startswith('@'):
             raise ValueError(f'Transcription Pearl needs a Portkey catalog model (@catalog/model), not {model}')
     if len(jobs)>limit: raise ValueError(f'{len(jobs)} pages exceeds --max-pages {limit}; increase explicitly for a full batch.')
+    references = []
     for job in jobs:
-        if job['year']==1860: raise ValueError('1860 needs household alignment, not line numbers')
-        if not job.get('alignment_verified') or not isinstance(job.get('gt_page'),int) or job['gt_page']<1:
+        check_year(job['year'])
+        if job.get('alignment_verified') is not True or type(job.get('gt_page')) is not int or job['gt_page']<1:
             raise ValueError(f'Page alignment is not verified: {job["image"]}')
-        df=pd.read_excel(job['workbook'],sheet_name=job['sheet'])
-        if not job['fields'] or any(f not in df.columns or f=='Line Number' for f in job['fields']):raise ValueError('Invalid scoring fields')
-        if len(set(job['fields'])) != len(job['fields']):raise ValueError('Repeated scoring fields')
+        validate_fields(job.get('fields'))
+        if not Path(job['image']).is_file():raise ValueError('Image missing')
+        verified = _fingerprints(job)
+        for name,key in [('image','image_sha256'),('workbook','workbook_sha256')]:
+            if job.get(key) and verified[name] != job[key]:
+                raise ValueError(f'Verified {name} changed; recheck page alignment before spending')
         truth = truth_for(job)
         score({'records': []}, truth, job['fields'])  # Reject duplicate/invalid GT keys before spending.
-        if not Path(job['image']).is_file():raise ValueError('Image missing')
-        for name,key in [('image','image_sha256'),('workbook','workbook_sha256')]:
-            if job.get(key) and hashlib.sha256(Path(job[name]).read_bytes()).hexdigest()!=job[key]:
-                raise ValueError(f'Verified {name} changed; recheck page alignment before spending')
+        references.append((truth, verified))
     config=get_provider_config()
     calls = sum(3 if m.startswith(pearl_extract.PREFIX) else 1 for m in models) * len(jobs)
     print(f'{len(jobs)} verified pages x {len(models)} models/pipelines = {calls} API calls '
@@ -157,10 +109,12 @@ def run(plan_path, output, execute=False, limit=3):
             stream.write(json.dumps({'utc':datetime.now(timezone.utc).isoformat(),**event})+'\n')
     account_error = False
     for i,job in enumerate(jobs):
-        truth=truth_for(job)
+        truth, verified = references[i]
         for model in models:
-            identity={'job':job,'model':model,'image_hash':hashlib.sha256(Path(job['image']).read_bytes()).hexdigest(),
-                      'workbook_hash':hashlib.sha256(Path(job['workbook']).read_bytes()).hexdigest(),
+            if _fingerprints(job) != verified:
+                raise ValueError('Reference or scan changed after alignment checks. Reverify the inputs.')
+            identity={'job':job,'model':model,'image_hash':verified['image'],
+                      'workbook_hash':verified['workbook'],
                       'extractor_hash':hashlib.sha256(b''.join((ROOT/f).read_bytes() for f in (
                           ['src/pearl_extract.py','src/portkey_extract.py','src/pipelines.py'] if model.startswith(pearl_extract.PREFIX)
                           else ['src/portkey_extract.py']))).hexdigest(),
@@ -176,11 +130,16 @@ def run(plan_path, output, execute=False, limit=3):
                 def on_event(event):
                     log_attempt({**attempt,'status':event['type'],**{k:v for k,v in event.items() if k!='type'}})
                 payload=json.loads(saved.read_text()) if cached else (pearl_extract.extract if model.startswith(pearl_extract.PREFIX) else extract)(job['image'],job['year'],job['fields'],model,event_callback=on_event)
-                saved.write_text(json.dumps(payload,indent=2))
+                if (payload.get('image_sha256', verified['image']) != verified['image']
+                        or payload.get('model', model) != model or payload.get('census_year', job['year']) != job['year']):
+                    raise ValueError('Reading does not belong to this scan, year and model')
+                if not cached:
+                    saved.write_text(json.dumps(payload,indent=2))
                 metrics,detail=score(payload,truth,job['fields'])
                 tags={'job':i+1,'year':job['year'],'image':job['image'],'sheet':job['sheet'],'gt_page':job['gt_page'],
                       'gt_row_start':job.get('gt_row_start'), 'gt_row_count':job.get('gt_row_count'),'model':model}
-                summary.append({**tags,**metrics,'elapsed_seconds':payload['elapsed_seconds'],
+                summary.append({**tags,**metrics,'image_sha256':verified['image'],
+                                'workbook_sha256':verified['workbook'],'elapsed_seconds':payload['elapsed_seconds'],
                                 'input_tokens':payload['usage'].get('prompt_tokens'),
                                 'output_tokens':payload['usage'].get('completion_tokens'), 'cached':cached, 'artifact':str(saved)})
                 cells.extend({**tags,**d} for d in detail)
@@ -201,10 +160,8 @@ def run(plan_path, output, execute=False, limit=3):
     for model in models:
         for field in sorted({c['field'] for c in cells if c['model']==model}):
             group=[c for c in cells if c['model']==model and c['field']==field]
-            nonblank=[c for c in group if c['truth_nonblank']]
             fields.append({'model':model,'field':field,'correct':sum(c['match'] for c in group),'scored':len(group),
-                           'accuracy':sum(c['match'] for c in group)/len(group),
-                           'nonblank_scored':len(nonblank),'nonblank_accuracy':sum(c['match'] for c in nonblank)/len(nonblank) if nonblank else None})
+                           'accuracy':sum(c['match'] for c in group)/len(group), **cell_metrics(group)})
         for label in ('high','medium','low','unknown'):
             group=[c for c in cells if c['model']==model and c['model_confidence']==label and c['row_status']=='aligned']
             confidence.append({'model':model,'self_reported_label':label,'observations':len(group),
@@ -215,7 +172,7 @@ def run(plan_path, output, execute=False, limit=3):
             'notes':['Confidence labels are uncalibrated model self-reports; observed accuracy is measured separately.',
                      'Race uses literal-code normalization only; research recoding and ground-truth typos remain review items.',
                      'Missing and extra rows are errors. Blank agreement is included; nonblank accuracy is also reported.',
-                     'Age tolerance +/-1; names and other text fuzzy threshold 85; race and sex exact ignoring case.',
+                     'Only age permits +/-1. Names, relationship, birthplace, occupation and industry use fuzzy threshold 85. Other values require normalized equality.',
                      'Pilot results do not establish a production accuracy guarantee. No Ancestry baseline supplied.']}
     (output/'report.json').write_text(json.dumps(report,indent=2,default=str))
     (output/'run_plan.json').write_text(json.dumps(plan,indent=2))

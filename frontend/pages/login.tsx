@@ -5,10 +5,12 @@ export default function Login({
   error,
   next,
   email,
+  local,
 }: {
   error?: string;
   next: string;
   email?: string;
+  local?: boolean;
 }) {
   return (
     <>
@@ -16,9 +18,13 @@ export default function Login({
       <div className="login-panel">
         <Brand />
         <div className="login-body">
-          <div className="kicker">Census Review</div>
+          <div className="kicker">{local ? "Census Review · Local" : "Census Review"}</div>
           <h1>Sign in</h1>
-          <p>Use your project account to access the workbench.</p>
+          <p>
+            {local
+              ? "Use your local workbench account. Passwords are separate from the hosted service and UT sign-in."
+              : "Use your project account to access the workbench."}
+          </p>
           <Alert>{error}</Alert>
           <form method="post" action="/login" className="stack">
             <Hidden values={{ next }} />
@@ -40,7 +46,8 @@ export default function Login({
             </button>
           </form>
           <p className="help">
-            <strong>Forgot your password?</strong> Ask a project admin to reset it.
+            <strong>Forgot your password?</strong> Ask an admin for a temporary password on this
+            workbench. No reset email is sent.
           </p>
         </div>
         <footer>

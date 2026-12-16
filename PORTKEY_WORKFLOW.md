@@ -1,9 +1,8 @@
 # Census tests through Portkey
 
-The local default is Claude Opus 5.5, routed through the supplied Anthropic catalog.
-GPT-6 Astra is the cross-provider comparison. A catalog listing establishes access,
-not handwriting accuracy: choose using matched-page results, including race and
-sex accuracy and row omissions, rather than general model rankings.
+GPT-6.3 Astra is the local primary model. Claude Opus 5.5 provides an independent
+second reading. Check handwriting accuracy on matched pages, including race and
+sex accuracy and row omissions. Earlier saved runs retain their original models.
 
 Set these values in local `.env` (never share this file):
 
@@ -11,8 +10,10 @@ Set these values in local `.env` (never share this file):
 CENSUS_PROVIDER=portkey
 PORTKEY_API_KEY=your_own_key
 PORTKEY_MODEL=@your_openai_catalog/gpt-6.3-astra
+PORTKEY_COMPARISON_MODEL=@your_anthropic_catalog/claude-opus-5-5
 ```
 
+For unfamiliar forms, see [the layout and transcription guide](docs/REVIEW_AND_UNSEEN_FORMS.md).
 The existing CLI and workbench route `@catalog/model` IDs through Portkey. Legacy
 Gemini records remain readable; executing them requires explicit legacy mode.
 Analysts choose Anthropic, OpenAI or both for independent reads. The comparison

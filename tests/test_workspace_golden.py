@@ -110,7 +110,7 @@ def test_two_reviewers_with_a_conflict_and_a_reopen_export_the_golden_csv(monkey
         export = alice.post(f"/batches/{batch_id}/exports", follow_redirects=False)
         assert export.status_code == 303
         export_id = export.headers["location"].rsplit("/", 1)[1]
-        csv_text = alice.get(f"/exports/{export_id}/reviewed_records.csv").text
+        csv_text = alice.get(f"/exports/{export_id}/draft_records.csv").text
     if os.environ.get("UPDATE_GOLDEN"):
         GOLDEN.parent.mkdir(exist_ok=True)
         GOLDEN.write_text("".join(line + "\n" for line in csv_text.splitlines()), encoding="utf-8", newline="")

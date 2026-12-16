@@ -29,6 +29,7 @@ export type Counts = {
 };
 export type Activity = { by: string; page_id: number; page: number; line: number };
 export type Snapshot = Counts & {
+  worker_status?: "online" | "offline" | "stale";
   reserved: Activity[];
   recent_saves: Activity[];
   review_run_id: number | null;
@@ -46,6 +47,9 @@ export type Run = {
   can_switch: boolean;
 };
 export type ProgressData = Omit<Brief, "id"> & {
+  last_saved_page?: number | null;
+  last_saved_at?: string | null;
+  uncertain_billing?: boolean;
   message: string;
   percent: number;
   current_page?: number;

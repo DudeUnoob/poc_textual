@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import mimetypes
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -20,20 +21,22 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.exception_handlers import http_exception_handler
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from PIL import Image
 from provider_config import get_provider_config, require_credentials
 import pipelines
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
-from . import admin, auth, csrf, workspace
-from .db import Batch, Export, ExtractionRun, FieldCandidate, Page, SessionLocal, User, init_db, write_tx
+from . import admin, auth, csrf, layouts, transcriptions, workspace, coverage, spreadsheets
+from .worker_health import worker_health
+from .db import Batch, Export, ExtractionRun, FieldCandidate, LayoutSource, Page, SessionLocal, User, init_db, write_tx
 from .frontend import FRONTEND, NO_STORE, STATIC, pick, render, renderer
+from .policy import policy_summary
 from .progress import now_iso, progress_data, run_snapshot, update_progress
+from .row_grid import cached_grid, render_row_crop
 from .schema import SCHEMAS, get_schema
 from .services import (ManifestLocked, batch_ready, can_delete_draft, delete_draft, manifest_order, create_export, import_files, lock_manifest,
                        manifest_locked, review_queue_count, review_run_id_for, unlock_manifest,
-                       recover_storage, verified_scan, update_page_manifest)
+                       recover_storage, verified_scan, update_page_manifest, sha256_file)
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +75,7 @@ async def lifespan(_: FastAPI):
     init_db()
     with SessionLocal() as session:
         recover_storage(session)
+        transcriptions.recover_transcriptions(session)
     try:
         yield
     finally:
@@ -83,6 +87,10 @@ app = FastAPI(title="Census Review Workbench", lifespan=lifespan, dependencies=[
 assets = GZipMiddleware(StaticFiles(directory=STATIC, check_dir=False), minimum_size=1024, compresslevel=4)
 app.mount("/_next/static", assets, name="static")
 app.include_router(admin.router)
+app.include_router(layouts.router)
+app.include_router(transcriptions.router)
+app.include_router(coverage.router)
+app.include_router(spreadsheets.router)
 
 
 @app.get("/static/app.css", include_in_schema=False)
@@ -151,7 +159,8 @@ def _set_session_cookie(response: Response, user: User) -> None:
 
 @app.get("/login")
 def login_page(request: Request, next: str = "/", error: str | None = None):
-    return render(request, "login", {"next": auth.safe_next(next), "error": error})
+    return render(request, "login", {"next": auth.safe_next(next), "error": error,
+                  "local": request.url.hostname in {"127.0.0.1", "localhost", "::1"}})
 
 
 @app.post("/login")
@@ -163,7 +172,8 @@ async def login(request: Request, email: str = Form(...), password: str = Form(.
                    if auth.throttled(auth.normalize_email(email)) else "Email or password is incorrect.")
         await asyncio.sleep(0.5)
         return await run_in_threadpool(render, request, "login", {
-            "next": auth.safe_next(next), "error": message, "email": email}, 401)
+            "next": auth.safe_next(next), "error": message, "email": email,
+            "local": request.url.hostname in {"127.0.0.1", "localhost", "::1"}}, 401)
     target = "/account/password" if user.must_change_password else auth.safe_next(next)
     response = RedirectResponse(target, status_code=303)
     _set_session_cookie(response, user)
@@ -245,32 +255,6 @@ def scan_bytes(page: Page) -> bytes:
         raise HTTPException(409, "Cannot verify this scan against its batch and upload checksum.") from None
 
 
-def render_row_crop(image_path: str | BytesIO, line: int, schema, field: str | None = None) -> bytes:
-    """Render browser-safe JPEG evidence even when the uploaded file is RGBA PNG data."""
-    with Image.open(image_path) as image:
-        if not schema.field_bounds:
-            buffer = BytesIO()
-            image.convert("RGB").save(buffer, format="JPEG", quality=92)
-            return buffer.getvalue()
-        width, height = image.size
-        top = schema.data_top + (schema.data_bottom - schema.data_top) * (line - 1) / schema.expected_lines
-        bottom = schema.data_top + (schema.data_bottom - schema.data_top) * line / schema.expected_lines
-        padding = int(height * 0.01)
-        left, right = schema.field_bounds.get(field, (0.245, 0.775))
-        horizontal_padding = 0.012 if field else 0
-        crop = image.crop((
-            max(0, int(width * (left - horizontal_padding))),
-            max(0, int(height * top) - padding),
-            min(width, int(width * (right + horizontal_padding))),
-            min(height, int(height * bottom) + padding),
-        ))
-        if crop.mode != "RGB":
-            crop = crop.convert("RGB")
-        buffer = BytesIO()
-        crop.save(buffer, format="JPEG", quality=92)
-        return buffer.getvalue()
-
-
 # --------------------------------------------------------------------------- dashboard
 
 def _run_progress(session: Session) -> dict[int, dict]:
@@ -310,6 +294,14 @@ def _next_step_hint(batch: Batch, run_status: str | None, summary: dict) -> str:
     return "No review items are waiting"
 
 
+@app.get("/review-policy")
+def review_policy(request: Request):
+    path = os.environ.get("WORKBENCH_POLICY_AUDIT")
+    if not path or not Path(path).is_file():
+        raise HTTPException(404, "Pilot audit unavailable")
+    return render(request, "policy", policy_summary(Path(path)))
+
+
 @app.get("/")
 def dashboard(request: Request, tab: str = "mine"):
     user = request.state.user
@@ -328,6 +320,7 @@ def dashboard(request: Request, tab: str = "mine"):
         if resume and resume["last_page_id"]:
             resume_page = session.scalar(select(Page.page_number).where(Page.id == resume["last_page_id"]))
     return render(request, "dashboard", {
+        "policy_enabled": bool(os.environ.get("WORKBENCH_POLICY_AUDIT")),
         "years": sorted(SCHEMAS), "initial": payload, "tab": "all" if tab == "all" else "mine",
         "resume_id": resume["batch_id"] if resume else None, "resume_page": resume_page,
         "now": workspace.clock().isoformat(),
@@ -394,6 +387,7 @@ def _batch_payload(session: Session, batch_id: int, since: datetime | None, run_
         runs = session.scalars(select(ExtractionRun).where(ExtractionRun.id.in_(run_ids),
                                                            ExtractionRun.batch_id == batch_id)).all()
         snapshot["run_cards"] = {str(run.id): run_snapshot(session, run) for run in runs}
+        snapshot["worker_status"] = worker_health()["status"]
         # The clock alone would send a new snapshot every second forever.
         for card in snapshot["run_cards"].values():
             card.pop("server_time", None)
@@ -479,12 +473,15 @@ def batch_detail(request: Request, batch_id: int, switched: int | None = None, e
             state = run_snapshot(session, run)
             run_snapshots[run.id] = {key: state[key] for key in ("message", "error", "completed_pages", "total_pages")}
         snap = workspace.batch_snapshot(session, batch_id=batch_id, since=None)
+        snap["worker_status"] = worker_health()["status"]
         queue_count = review_queue_count(session, batch_id)
         left_behind = (workspace.reviewed_field_count(session, batch_id=batch_id, run_id=batch.review_run_id)
                        if snap["newer_run_id"] else 0)
         settings = get_provider_config()
         return render(request, "batch", {
             "batch": batch, "pages": sorted(batch.pages, key=manifest_order),
+            "layout_count": session.scalar(select(func.count(LayoutSource.id)).join(Page).where(
+                Page.batch_id == batch.id, Page.kind == "census")),
             "delete_token": batch.created_at.isoformat() if can_delete_draft(session, batch, request.state.user) else None,
             "ready": ready, "reason": reason, "current_runs": current_runs,
             "pipelines": pipelines.PIPELINES, "preselected": pipelines.default_pipeline(),
@@ -584,8 +581,18 @@ def compare_model_drafts(request: Request, batch_id: int, page: int = 1):
         batch = session.get(Batch, batch_id)
         if not batch:
             raise HTTPException(status_code=404, detail='Batch not found')
-        latest = [session.scalar(select(ExtractionRun).where(ExtractionRun.batch_id==batch_id,
-                  ExtractionRun.model==model).order_by(ExtractionRun.id.desc())) for model in configured_run_models()]
+        review_id = review_run_id_for(session, batch_id)
+        review_run = session.get(ExtractionRun, review_id) if review_id is not None else None
+        group = review_run.config.get("comparison_group") if review_run else None
+        eligible = session.scalars(select(ExtractionRun).where(ExtractionRun.batch_id == batch_id)
+                                   .order_by(ExtractionRun.id.desc())).all()
+        by_model = {}
+        for run in eligible:
+            if group and run.config.get("comparison_group") != group:
+                continue
+            by_model.setdefault(run.model, run)
+        model_names = list(dict.fromkeys([*configured_run_models(), *by_model]))
+        latest = [by_model.get(model) for model in model_names]
         # Configured columns always show (possibly "No run queued"); unused Pearl columns are hidden.
         runs = [run for idx, run in enumerate(latest) if run or idx < 2]
         models = [run.model if run else configured_run_models()[idx] for idx, run in enumerate(runs)]
@@ -602,8 +609,6 @@ def compare_model_drafts(request: Request, batch_id: int, page: int = 1):
                 row['drafts'][idx]=candidate
         rows=sorted(grouped.values(),key=lambda r:(r['page_number'] or 0,r['line'],r['field']))
         total=len(rows)
-        review_id = review_run_id_for(session, batch_id)
-        review_run = session.get(ExtractionRun, review_id) if review_id is not None else None
         return render(request,'comparison',{'batch':batch,'models':[pipelines.label(model) for model in models],
             'review_run': review_run,
             'runs':runs,'rows':rows[(page-1)*100:page*100],'page':page,'total':total,'has_next':page*100<total})
@@ -673,7 +678,8 @@ def remove_import_error(batch_id: int, page_id: int):
 
 @app.post("/batches/{batch_id}/runs")
 def queue_run(batch_id: int, model_choice: str = Form('primary'),
-              pipeline: str | None = Form(None), compare_pipelines: bool = Form(False)):
+              pipeline: str | None = Form(None), compare_pipelines: bool = Form(False),
+              mapped_fields: bool = Form(False)):
     settings = get_provider_config()
     choices = {'primary':[settings.portkey_model], 'comparison':[settings.comparison_model],
                'both':[settings.portkey_model,settings.comparison_model]}
@@ -701,8 +707,22 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'),
         if not ready:
             raise HTTPException(status_code=400, detail=reason)
         total_pages = sum(1 for page in batch.pages if page.kind == "census")
+        if mapped_fields and not all(pipelines.is_catalog_model(m) for m in selected_models):
+            raise HTTPException(422, "Mapped fields require a configured Portkey model.")
+        schemas = layouts.mapped_schemas(session, batch) if mapped_fields else None
+        manifest = coverage.manifest(batch)
+        pinned = {}
+        for page in batch.pages:
+            rev = layouts.saved_page_layout(session, page)
+            if rev:
+                pinned[str(page.id)] = {"source_id": rev.source_id, "version": rev.version}
+        group = uuid.uuid4().hex
         for index, model in enumerate(selected_models):
             config = extraction_config(total_pages, model, batch.census_year)
+            config.update(manifest=manifest, review_layouts=pinned, comparison_group=group,
+                          expects_comparison=model_choice == "both")
+            if schemas:
+                config["page_schemas"] = schemas
             # Keep the chosen review model first, even when Pearl is selected.
             if len(selected_models) > 1 and pipeline != "both":
                 config["review_model"] = selected_models[0]
@@ -841,13 +861,47 @@ def full_image(batch_id: int, page_id: int):
 
 
 @app.get("/batches/{batch_id}/pages/{page_id}/crop")
-def row_crop(batch_id: int, page_id: int, line: int, field: str | None = None):
+def row_crop(batch_id: int, page_id: int, line: int, field: str | None = None,
+             offset: float = 0., center: float | None = None, center_x: float = .5,
+             spacing: float | None = None, run_id: int | None = None):
     with SessionLocal() as session:
         page = page_or_404(session, batch_id, page_id)
         schema = get_schema(page.batch.census_year)
         if not 1 <= line <= schema.expected_lines:
             raise HTTPException(status_code=400, detail="Line outside page layout")
-        return Response(render_row_crop(BytesIO(scan_bytes(page)), line, schema, field), headers=NO_STORE, media_type="image/jpeg")
+        if (not -5 <= offset <= 5 or (center is not None and not 0 <= center <= 1)
+                or not 0 <= center_x <= 1
+                or (spacing is not None and (center is None or not .001 <= spacing <= .15))):
+            raise HTTPException(400, "Invalid scan position")
+        data = scan_bytes(page)
+        if run_id is not None:
+            run = session.get(ExtractionRun, run_id)
+            if not run or run.batch_id != batch_id:
+                raise HTTPException(404, "Unknown review run.")
+            saved = layouts.review_layout(session, page, run)
+        else:
+            saved = layouts.saved_page_layout(session, page)
+        mode = "manual" if center is not None or offset else None
+        if saved and center is None:
+            matching = [r for r in saved.layout["rows"] if r["label"].strip() == str(line)]
+            if len(matching) != 1:
+                raise HTTPException(422, "The layout has no unique row for this line. Check the scan.")
+            row = matching[0]
+            center = (row["top"] + row["bottom"]) / 2
+            center_x = .5
+            spacing = row["bottom"] - row["top"]
+            mode = mode or "layout"
+        try:
+            grid = cached_grid(page.sha256, schema.year, page.stored_path)
+            crop = render_row_crop(BytesIO(data), line, schema, field, grid=grid, offset=offset,
+                                   center=center, center_x=center_x, spacing=spacing,
+                                   layout=saved.layout if saved else None)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, "Cannot locate row. Check the original scan.") from exc
+        headers = {**NO_STORE, "X-Row-Alignment": mode or ("grid" if grid.detected else "estimate")}
+        if saved:
+            headers["X-Layout-Version"] = str(saved.version)
+        return Response(crop, headers=headers, media_type="image/jpeg")
 
 
 # --------------------------------------------------------------------------- review
@@ -989,8 +1043,22 @@ def _render_claim(request: Request, batch_id: int, tab_id: str, result):
             FieldCandidate.run_id == key.run_id, FieldCandidate.page_id == key.page_id,
             FieldCandidate.line_number == key.line_number).order_by(FieldCandidate.field_name)).all()
         histories = workspace.field_histories(session, [f.candidate_id for f in result.fields])
+        source = session.get(ExtractionRun, key.run_id)
+        context["pageLayout"] = layouts.row_context(session, page, key.line_number, source)
+        context["expectsComparison"] = bool(source and source.config.get("expects_comparison"))
+        # Compare the same physical scan and printed line, with a different base model.
+        other = None
+        peer = coverage.companion(session, source) if source else None
+        if peer and peer.status == "completed":
+            readings = session.scalars(select(FieldCandidate).where(
+                FieldCandidate.run_id == peer.id, FieldCandidate.page_id == page.id,
+                FieldCandidate.line_number == key.line_number)).all()
+            values = {d.field_name: d.normalized_value for d in readings}
+            other = {"model": pipelines.label(peer.model), "id": peer.id,
+                     "agrees": {f.field_name: values[f.field_name] == f.normalized_value
+                                for f in all_fields if f.field_name in values and f.source_pass != "missing"}}
         return render(request, "review", {
-            **context, "mode": "form", "claim": result, "all_fields": all_fields, "histories": histories})
+            **context, "mode": "form", "claim": result, "all_fields": all_fields, "histories": histories, "other": other})
 
 
 @app.post("/review/leases/renew")
@@ -1072,13 +1140,26 @@ def _render_refusal(request: Request, submission: workspace.RowSubmission, field
     return render(request, "review", {**context, "mode": "busy", "kind": kind, "result": result}, status_code=409)
 
 
+@app.get("/worker-health")
+def extraction_health():
+    return worker_health()
+
+
 @app.post("/batches/{batch_id}/exports")
-def export_batch(batch_id: int):
+def export_batch(request: Request, batch_id: int, mode: str = Form("draft"), signature: str = Form("")):
+    if mode not in ("draft", "approved"):
+        raise HTTPException(422, "Choose a draft or an approved release.")
+    if mode == "approved" and request.state.user.role != "admin":
+        raise HTTPException(403, "An administrator must approve the release.")
     with SessionLocal() as session:
         batch = session.get(Batch, batch_id)
         if not batch:
             raise HTTPException(status_code=404, detail="Batch not found")
-        export = create_export(session, batch)
+        try:
+            export = create_export(session, batch, approve_by=request.state.user if mode == "approved" else None,
+                                   signature=signature)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
         session.commit()
         return RedirectResponse(f"/exports/{export.id}", status_code=303)
 
@@ -1091,19 +1172,26 @@ def export_detail(request: Request, export_id: int):
             raise HTTPException(status_code=404, detail="Export not found")
         return render(request, "export", {
             "file": pick(export, "id", "batch_id", "version"),
+            "status": export.summary.get("status", "legacy"),
+            "blockers": export.summary.get("blockers", []),
             "rows": export.summary["rows"], "unresolved": export.summary["unresolved_fields"],
         })
 
 
 @app.get("/exports/{export_id}/{filename}")
 def download_export(export_id: int, filename: str):
-    if filename not in {"reviewed_records.csv", "reviewed_records.xlsx", "reviewed_records.json", "audit.json"}:
-        raise HTTPException(status_code=404, detail="Unknown export file")
     with SessionLocal() as session:
         export = session.get(Export, export_id)
         if not export or export.summary.get("status") == "writing":
             raise HTTPException(status_code=404, detail="Export not found")
+        hashes = export.summary.get("files")
+        legacy = {"reviewed_records.csv", "reviewed_records.xlsx", "reviewed_records.json", "audit.json"}
+        if filename not in (hashes if hashes is not None else legacy):
+            raise HTTPException(status_code=404, detail="Unknown export file")
         path = (Path(export.directory) / filename).resolve()
         if not path.is_file() or path.parent != Path(export.directory).resolve():
             raise HTTPException(status_code=404, detail="Export file not found")
-        return FileResponse(path, filename=filename, headers=NO_STORE)
+        if hashes is not None and sha256_file(path) != hashes[filename]:
+            raise HTTPException(409, "Export file failed verification. Create a new export.")
+        name = filename if hashes is not None else "legacy_unverified_" + filename
+        return FileResponse(path, filename=name, headers=NO_STORE)

@@ -281,6 +281,11 @@ def _apply_decision(session: Session, candidate: FieldCandidate, *, reviewer: st
 
 
 def _resolve(candidate: FieldCandidate, submitted: FieldSubmission) -> tuple[str, str | None]:
+    if submitted.resolution == "blank":
+        return "corrected", ""
+    if (candidate.source_pass == "missing" and candidate.status in QUEUE_STATUSES
+            and submitted.resolution == "value" and not (submitted.value or "").strip()):
+        raise ValueError("Transcribe the missing field or explicitly choose blank, unreadable or defer.")
     if submitted.resolution == "unreadable":
         return "unreadable", None
     if submitted.resolution == "deferred":

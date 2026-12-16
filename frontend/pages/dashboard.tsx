@@ -29,6 +29,7 @@ type Summary = Counts & {
   hint?: string;
 };
 type Props = {
+  policy_enabled?: boolean;
   initial: { batches: Summary[]; mine: number[] };
   years: number[];
   tab: string;
@@ -278,7 +279,15 @@ function ImportPanel({
     </details>
   );
 }
-export default function Dashboard({ initial, years, tab, resume_id, resume_page, now }: Props) {
+export default function Dashboard({
+  initial,
+  years,
+  tab,
+  resume_id,
+  resume_page,
+  now,
+  policy_enabled,
+}: Props) {
   const { data, status } = useStream("/stream", initial),
     { user } = useSession();
   const ids = new Set(data.mine),
@@ -301,7 +310,14 @@ export default function Dashboard({ initial, years, tab, resume_id, resume_page,
           <div className="kicker">U.S. Census · 1850–1950</div>
           <h1>Scan batches</h1>
         </div>
-        <Live status={status} />
+        <div className="line">
+          <a className="button secondary" href="/spreadsheets">Check a spreadsheet</a>
+          <a className="button secondary" href="/layouts">
+            Layouts &amp; templates
+          </a>
+          {policy_enabled && <a href="/review-policy">Review policy experiment</a>}
+          <Live status={status} />
+        </div>
       </div>
       {resume && (
         <section className="panel resume split">

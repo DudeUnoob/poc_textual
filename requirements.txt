@@ -1,6 +1,7 @@
 google-genai>=1.0
 pydantic>=2
 openpyxl
+defusedxml>=0.7.1
 pandas
 opencv-python-headless
 Pillow

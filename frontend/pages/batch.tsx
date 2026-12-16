@@ -41,6 +41,9 @@ export default function BatchPage(props: Props) {
   );
   const next = s.newer_run_id,
     run = s.run;
+  const first =
+    props.pages.find((p) => !p.import_error && p.kind === "census") ??
+    props.pages.find((p) => !p.import_error);
   const steps = [
     ["Page manifest", ready ? "Confirmed" : "Needs attention", ready],
     [
@@ -73,14 +76,20 @@ export default function BatchPage(props: Props) {
           </p>
         </div>
         <div className="line">
+          {first && (
+            <a className="button secondary" href={url + "/pages/" + first.id + "/layout"}>
+              Edit rows &amp; fields
+            </a>
+          )}
           <a className="button secondary" href={url + "/models"}>
             <Columns2 />
             Compare model drafts
           </a>
+          {s.review_run_id != null && <a className="button secondary" href={url + "/coverage"}>Check rows &amp; release</a>}
           <Post to={url + "/exports"}>
             <button className="secondary">
               <Download />
-              Export reviewed data
+              Export draft
             </button>
           </Post>
           {s.rows_left > 0 && (
@@ -91,6 +100,12 @@ export default function BatchPage(props: Props) {
         </div>
       </div>
       <Alert>{error}</Alert>
+      {s.worker_status && s.worker_status !== "online" && (
+        <Alert>
+          {s.worker_status === "offline" ? "No worker heartbeat detected." : "Worker heartbeat overdue."}{" "}
+          Check the latest page progress before restarting. Older workers can still be processing.
+        </Alert>
+      )}
       {switched !== null && (
         <Alert ok>
           Review switched to run #{s.review_run_id}. {switched} reviewed field

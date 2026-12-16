@@ -251,6 +251,9 @@ export function Manifest({
                         {p.original_filename}
                       </a>
                     )}
+                    {!p.import_error && (
+                      <div><a href={"/batches/" + batch.id + "/pages/" + p.id + "/layout"}>Edit layout</a></div>
+                    )}
                   </td>
                   <td>
                     <code>{p.hash || "—"}</code>

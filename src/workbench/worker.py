@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import json
-import os
 import time
 from datetime import datetime
-from pathlib import Path
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
@@ -12,12 +9,14 @@ from sqlalchemy.orm import joinedload
 from extract import DEFAULT_MODEL, extract_with_review_data
 from provider_config import require_credentials
 
+from . import checkpoint
 from .config import RUNS_DIR, ensure_directories
 from .db import ExtractionRun, FieldCandidate, Page, SessionLocal, engine, write_tx
 from .migrations import wait_for_head
-from .progress import classify_failure, progress_data, update_progress
+from .progress import classify_failure, now_iso, progress_data, update_progress
 from .schema import get_schema
-from .services import persist_extraction, sync_directory, verified_scan
+from .services import persist_extraction, verified_scan
+from .worker_health import WorkerBusy, worker_owner
 
 
 class RunCancelled(Exception):
@@ -25,10 +24,36 @@ class RunCancelled(Exception):
 
 
 def recover_interrupted_runs() -> int:
-    """Re-queue work left in ``running`` state by a worker restart/crash."""
-    with SessionLocal() as session:
-        runs = session.scalars(select(ExtractionRun).where(ExtractionRun.status == "running")).all()
+    with worker_owner():
+        return _recover_interrupted_runs()
+
+
+def _output(run_id, page_id):
+    return RUNS_DIR / f"run_{run_id}" / f"page_{page_id}.json"
+
+
+def _recover_interrupted_runs() -> int:
+    """Called only under the process lock, before accepting new work."""
+    with SessionLocal() as session, write_tx(session):
+        runs = session.scalars(select(ExtractionRun).where(
+            ExtractionRun.status.in_(("running", "cancel_requested")))).all()
         for run in runs:
+            progress = progress_data(run)
+            pending = progress.get("pending_page_id")
+            output = _output(run.id, pending)
+            interrupted = pending or progress.get("phase") in {"extracting", "retry_wait"}
+            uncertain = bool(interrupted and not (output.exists() or output.with_suffix(".tmp").exists()))
+            if run.status == "cancel_requested":
+                run.status, run.finished_at = "cancelled", datetime.utcnow()
+                update_progress(run, phase="cancelled", message="Worker stopped after a cancellation request.",
+                                uncertain_billing=uncertain)
+                continue
+            if uncertain:
+                run.status, run.finished_at = "failed", datetime.utcnow()
+                run.error = "Uncertain provider charge. The worker stopped before saving a response."
+                update_progress(run, phase="failed", message=run.error, uncertain_billing=True,
+                                event={"type": "worker_recovery", "message": run.error})
+                continue
             run.status = "queued"
             update_progress(
                 run,
@@ -36,12 +61,16 @@ def recover_interrupted_runs() -> int:
                 message="Worker restarted; safely resuming from the last committed page",
                 event={"type": "worker_recovery", "message": "Interrupted run re-queued"},
             )
-        session.commit()
         return len(runs)
 
 
 def process_next_run() -> bool:
-    """Claim and process one queued batch; safe for the single local worker."""
+    """Single-poll entry point with the same ownership guard as the daemon."""
+    with worker_owner():
+        return _process_next_run()
+
+
+def _process_next_run() -> bool:
     # An idle worker should not contend with a large upload for the writer lock.
     with SessionLocal() as session:
         if not session.scalar(select(ExtractionRun.id).where(ExtractionRun.status == "queued").limit(1)):
@@ -50,7 +79,7 @@ def process_next_run() -> bool:
         run = session.scalar(select(ExtractionRun).where(ExtractionRun.status == "queued").order_by(ExtractionRun.created_at))
         if run is None:
             return False
-        run.status, run.started_at = "running", datetime.utcnow()
+        run.status, run.started_at, run.finished_at = "running", datetime.utcnow(), None
         total_pages = session.scalar(select(func.count(Page.id)).where(
             Page.batch_id == run.batch_id, Page.kind == "census"
         )) or 0
@@ -71,14 +100,26 @@ def process_next_run() -> bool:
         )
         run_id, batch_id, model = run.id, run.batch_id, run.model
     try:
-        require_credentials(model)
         with SessionLocal() as session:
             run = session.get(ExtractionRun, run_id)
-            pages = session.scalars(select(Page).where(Page.batch_id == batch_id, Page.kind == "census").options(joinedload(Page.batch)).order_by(Page.page_number)).all()
+            all_pages = session.scalars(select(Page).where(Page.batch_id == batch_id)
+                                        .options(joinedload(Page.batch)).order_by(Page.page_number)).all()
+            manifest = (run.config or {}).get("manifest")
+            if manifest is not None and manifest != {
+                str(p.id): {"sha256": p.sha256, "number": p.page_number, "kind": p.kind} for p in all_pages
+            }:
+                raise ValueError("The batch manifest changed after this run was queued. Start a new run.")
+            pages = [p for p in all_pages if p.kind == "census"]
+            if not pages:
+                raise ValueError("No census pages remain for this run.")
             completed_pages = session.scalar(select(func.count(func.distinct(FieldCandidate.page_id))).where(
                 FieldCandidate.run_id == run.id
             )) or 0
             for page in pages:
+                session.refresh(run)
+                if run.status == "cancel_requested":
+                    raise RunCancelled()
+                verified_scan(page)
                 # A resumed run preserves candidates already committed before a
                 # transient API failure, rather than duplicating field tasks.
                 if session.scalar(select(func.count(FieldCandidate.id)).where(
@@ -120,32 +161,42 @@ def process_next_run() -> bool:
                     )
                     session.commit()
 
+                schema = (run.config or {}).get("page_schemas", {}).get(str(page.id))
+                if schema and schema["sha256"] != page.sha256:
+                    raise ValueError("Layout belongs to a different scan.")
+                path = _output(run_id, page.id)
+                payload = checkpoint.load(path, run, page, schema)
+                recovered = payload is not None
+                if not recovered:
+                    if progress_data(run).get("pending_page_id") == page.id and not progress_data(run).get("uncertain_billing"):
+                        raise RuntimeError("Uncertain provider charge. The expected checkpoint is missing.")
+                    require_credentials(model)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    session.refresh(run)
+                    if run.status == "cancel_requested":
+                        raise RunCancelled()
+                    # Durable intent before any billable request. A crash without a
+                    # response pauses the run for an explicit decision to retry.
+                    update_progress(run, pending_page_id=page.id, uncertain_billing=False)
+                    session.commit()
+                    records, diagnostics, candidates = extract_with_review_data(
+                        page.stored_path, page.batch.census_year, model=model,
+                        event_callback=on_extraction_event,
+                        use_crops=bool((run.config or {}).get("use_crops", True)),
+                        expected_lines=get_schema(page.batch.census_year).expected_lines,
+                        strategy=(run.config or {}).get("strategy", "adaptive_full_page"),
+                        n_blocks=int((run.config or {}).get("n_blocks", 3)),
+                        parallelism=int((run.config or {}).get("parallelism", 3)),
+                        **({"mapped_fields": schema["fields"]} if schema else {}),
+                    )
+                    if schema:
+                        diagnostics["page_schema"] = schema
+                    payload = checkpoint.save(path, {
+                        **checkpoint.identity(run, page), "records": records,
+                        "diagnostics": diagnostics, "field_candidates": candidates,
+                    }, run, page, schema)
                 verified_scan(page)
-                records, diagnostics, candidates = extract_with_review_data(
-                    page.stored_path, page.batch.census_year, model=model,
-                    event_callback=on_extraction_event,
-                    use_crops=bool((run.config or {}).get("use_crops", True)),
-                    expected_lines=get_schema(page.batch.census_year).expected_lines,
-                    strategy=(run.config or {}).get("strategy", "adaptive_full_page"),
-                    n_blocks=int((run.config or {}).get("n_blocks", 3)),
-                    parallelism=int((run.config or {}).get("parallelism", 3)),
-                )
-                if diagnostics.get("image_sha256", page.sha256) != page.sha256:
-                    raise ValueError("Extractor read a different scan from the uploaded page.")
-                payload = {"batch_id": batch_id, "page_id": page.id, "run_id": run_id,
-                           "sha256": page.sha256, "source_image": page.stored_path, "census_year": page.batch.census_year,
-                           "model": model, "records": records, "diagnostics": diagnostics,
-                           "field_candidates": candidates}
-                output_path = RUNS_DIR / f"run_{run_id}" / f"page_{page.id}.json"
-                output_path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = output_path.with_suffix(".tmp")
-                with temporary.open("w", encoding="utf-8") as handle:
-                    json.dump(payload, handle, indent=2, default=str)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                temporary.replace(output_path)
-                sync_directory(output_path.parent)
-                sync_directory(RUNS_DIR)
+                session.refresh(run)
                 persist_extraction(session, run, page, payload)
                 completed_pages += 1
                 update_progress(
@@ -156,24 +207,31 @@ def process_next_run() -> bool:
                     current_pass=None,
                     api_attempt=None,
                     max_api_attempts=None,
-                    event={"type": "page_completed", "page": page.page_number,
-                           "message": f"Committed {len(candidates)} review fields"},
+                    last_saved_page=page.page_number, last_saved_at=now_iso(),
+                    pending_page_id=None, uncertain_billing=False,
+                    event={"type": "page_recovered" if recovered else "page_completed",
+                           "page": page.page_number,
+                           "message": f"Committed {len(payload['field_candidates'])} review fields"},
                 )
                 session.commit()
-            run.status, run.finished_at = "completed", datetime.utcnow()
-            update_progress(
-                run,
-                phase="completed",
-                message=f"Completed all {len(pages)} census pages",
-                completed_pages=len(pages),
-                current_page=None,
-                current_filename=None,
-                current_pass=None,
-                api_attempt=None,
-                max_api_attempts=None,
-                event={"type": "run_completed", "message": "Extraction run completed"},
-            )
             session.commit()
+            with write_tx(session):
+                session.refresh(run)
+                if run.status == "cancel_requested":
+                    raise RunCancelled()
+                run.status, run.finished_at = "completed", datetime.utcnow()
+                update_progress(
+                    run,
+                    phase="completed",
+                    message=f"Completed all {len(pages)} census pages",
+                    completed_pages=len(pages),
+                    current_page=None,
+                    current_filename=None,
+                    current_pass=None,
+                    api_attempt=None,
+                    max_api_attempts=None,
+                    event={"type": "run_completed", "message": "Extraction run completed"},
+                )
     except RunCancelled:
         with SessionLocal() as session:
             run = session.get(ExtractionRun, run_id)
@@ -188,12 +246,15 @@ def process_next_run() -> bool:
     except Exception as exc:
         with SessionLocal() as session:
             run = session.get(ExtractionRun, run_id)
-            run.status, run.error, run.finished_at = "failed", str(exc), datetime.utcnow()
-            failure = classify_failure(str(exc))
+            run.status, run.error, run.finished_at = "failed", str(exc) or type(exc).__name__, datetime.utcnow()
+            failure = classify_failure(run.error)
+            uncertain = bool(progress_data(run).get("pending_page_id")) and (
+                isinstance(exc, (OSError, checkpoint.CheckpointError))
+                or failure["kind"] in ("network", "checkpoint", "uncertain_billing"))
             update_progress(
                 run,
                 phase="failed",
-                message=failure["message"],
+                message=failure["message"], pending_page_id=None, uncertain_billing=uncertain,
                 event={"type": "run_failed", "error": str(exc)[:500],
                        "message": "Run paused; completed pages are preserved"},
             )
@@ -206,11 +267,15 @@ def main() -> None:
     ensure_directories()
     # The web app applies schema migrations under a write lock; the worker only waits.
     wait_for_head(engine)
-    recovered = recover_interrupted_runs()
-    print(f"Census review worker started (recovered {recovered} interrupted run(s))")
-    while True:
-        if not process_next_run():
-            time.sleep(2)
+    try:
+        with worker_owner():
+            recovered = _recover_interrupted_runs()
+            print(f"Census review worker started (checked {recovered} interrupted runs)")
+            while True:
+                if not _process_next_run():
+                    time.sleep(2)
+    except WorkerBusy as exc:
+        raise SystemExit(str(exc)) from None
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ def test_two_exports_at_once_get_distinct_versions():
     assert sorted(export.version for export in results) == [1, 2]
     for export in _rows(batch_id):
         directory = Path(export.directory)
-        assert directory.name == f"v{export.version:03d}" and (directory / "reviewed_records.csv").is_file()
+        assert directory.name == f"v{export.version:03d}" and (directory / "draft_records.csv").is_file()
         assert export.summary["version"] == export.version
         assert not directory.with_name(directory.name + ".tmp").exists()
 
@@ -88,7 +88,7 @@ def test_a_failed_export_cleans_up_and_the_next_one_works(monkeypatch):
 
     monkeypatch.undo()
     export = _export(batch_id)
-    assert export.version == 1 and (Path(export.directory) / "reviewed_records.xlsx").is_file()
+    assert export.version == 1 and (Path(export.directory) / "draft_records.xlsx").is_file()
 
 
 def test_a_folder_left_by_an_older_crash_does_not_block_the_version():
@@ -97,7 +97,7 @@ def test_a_folder_left_by_an_older_crash_does_not_block_the_version():
     stale = services.EXPORTS_DIR / f"batch_{batch_id}" / "v001"
     stale.mkdir(parents=True)
     export = _export(batch_id)
-    assert export.version == 1 and (stale / "reviewed_records.csv").is_file()
+    assert export.version == 1 and (stale / "draft_records.csv").is_file()
     assert any(p.name.startswith("v001.orphan-") for p in stale.parent.iterdir())
 
 
@@ -127,5 +127,5 @@ def test_export_reads_the_pinned_run_and_the_highest_version_decision():
         pinned_id = pinned.id
     export = _export(batch_id)
     assert export.summary["extraction_run_id"] == pinned_id
-    with open(Path(export.directory) / "reviewed_records.csv", newline="", encoding="utf-8") as handle:
+    with open(Path(export.directory) / "draft_records.csv", newline="", encoding="utf-8") as handle:
         assert [row["Surname"] for row in csv.DictReader(handle)] == ["Lewes"]

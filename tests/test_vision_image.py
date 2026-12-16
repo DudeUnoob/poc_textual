@@ -12,6 +12,18 @@ def noise():
     return Image.frombytes("L", (384, 256), Random(42).randbytes(384 * 256))
 
 
+def test_astra_rounded_patches_and_model_scope(monkeypatch):
+    w, h = vi.astra_size((5300, 6716))
+    assert ((w+31)//32) * ((h+31)//32) <= 30000
+    assert ((w+31)//32) * ((h+32)//32) > 30000 or ((w+32)//32) * ((h+31)//32) > 30000
+    monkeypatch.setattr(vi, "ASTRA_PATCH_LIMIT", 70)
+    original = BytesIO()
+    noise().save(original, "PNG")
+    data = original.getvalue()
+    assert vi.prepare_scan(data, "@a/claude-opus-5-5").data == data
+    assert vi.prepare_scan(data, "@a/gpt-6.3-astra").size == vi.astra_size((384, 256))
+
+
 @pytest.mark.parametrize("format", ["JPEG", "PNG"])
 def test_native_scan_is_unchanged_at_exact_limit(monkeypatch, format):
     original = BytesIO()

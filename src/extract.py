@@ -379,6 +379,7 @@ def extract_with_review_data(
     event_callback: Callable[[dict], None] | None = None,
     strategy: str = "adaptive_full_page",
     parallelism: int = 3,
+    mapped_fields: list[str] | None = None,
 ) -> tuple[list[dict], dict, list[dict]]:
     """Extract one page and return canonical records plus review provenance."""
     if is_catalog_model(model):
@@ -388,7 +389,7 @@ def extract_with_review_data(
         pipeline = split_pipeline(model)[0]
         extractor = pearl_extract if pipeline == PEARL else portkey_extract
         source_pass = 'pearl_two_pass' if pipeline == PEARL else 'portkey_full_page'
-        fields = get_schema(year).fields
+        fields = mapped_fields or get_schema(year).fields
         payload = (extractor(image_path, year, fields, model, event_callback=event_callback)
                    if event_callback else extractor(image_path, year, fields, model))
         confidences = {r['line_number']: r['fields'] for r in payload['confidence']}

@@ -14,6 +14,23 @@ MAX_BASE64_BYTES = 10 * 1024 * 1024
 MAX_EDGE = 8000
 MIN_QUALITY = 85
 MAX_QUALITY = 95
+ASTRA_PATCH_LIMIT = 30_000
+
+
+def astra_size(size):
+    """Largest aspect-preserving image within Astra's rounded 32px patch budget."""
+    width, height = size
+    low, high = 1, min(max(size), MAX_EDGE)
+    def scaled(edge):
+        return tuple(max(1, round(d * edge / max(size))) for d in size)
+    while low < high:
+        mid = (low + high + 1) // 2
+        w, h = scaled(mid)
+        if ((w + 31) // 32) * ((h + 31) // 32) <= ASTRA_PATCH_LIMIT:
+            low = mid
+        else:
+            high = mid - 1
+    return scaled(low)
 
 
 def encoded_size(data: bytes) -> int:
@@ -73,9 +90,12 @@ def adaptive_jpeg(source: Image.Image) -> PreparedImage:
     raise ValueError("Cannot fit scan within the encoded image budget")
 
 
-def prepare_scan(original: bytes) -> PreparedImage:
+def prepare_scan(original: bytes, model: str = "") -> PreparedImage:
     with Image.open(BytesIO(original)) as scan:
+        astra = model.split("/")[-1] == "gpt-6.3-astra"
+        resize = astra and astra_size(scan.size) != scan.size
         if (scan.format in ("JPEG", "PNG") and scan.mode in ("RGB", "L", "RGBA")
+                and not resize
                 and not getattr(scan, "is_animated", False) and max(scan.size) <= MAX_EDGE
                 and encoded_size(original) <= MAX_BASE64_BYTES):
             scan.verify()
@@ -85,6 +105,8 @@ def prepare_scan(original: bytes) -> PreparedImage:
             rgba = image.convert("RGBA")
             image = Image.new("RGB", rgba.size, "white")
             image.paste(rgba, mask=rgba.getchannel("A"))
+        if resize:
+            image = image.resize(astra_size(image.size), Image.Resampling.LANCZOS)
         # Retain strokes losslessly on compact TIFFs and other non-native inputs.
         if max(image.size) <= MAX_EDGE and scan.format not in ("JPEG", "PNG"):
             buffer = BytesIO()

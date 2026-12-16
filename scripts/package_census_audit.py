@@ -50,6 +50,7 @@ def package(audit_path, destination, workbook=None):
             files['audit/' + path.name] = path
     source_names = ['requirements.txt', '.env.example', 'PORTKEY_WORKFLOW.md',
         'src/portkey_extract.py', 'src/provider_config.py', 'src/paths.py', 'src/utils.py', 'src/compare.py',
+        'src/scoring.py', 'src/workbench/schema.py', 'src/vision_image.py',
         'scripts/census_benchmark.py', 'scripts/census_audit.py', 'scripts/census_ground_test.py',
         'scripts/export_benchmark.mjs', 'scripts/export_audit_xlsx.py', 'src/pearl_extract.py', 'src/pipelines.py', 'scripts/package_census_audit.py',
         'skills/census-ground-test/SKILL.md', 'skills/census-ground-test/references/workflow.md',

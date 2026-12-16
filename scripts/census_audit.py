@@ -15,16 +15,15 @@ import re
 import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'src'),str(ROOT/'scripts')]
-from census_benchmark import csv_write, truth_for, clean
-from compare import split_into_physical_pages
+from census_benchmark import csv_write
+from compare import check_year, load_ground_truth, reference_page
+from scoring import cell_metrics, field_match, line_number, score
 from fuzzywuzzy.fuzz import ratio
 import pandas as pd
 
 
 def same(a,b):
-    a,b=clean(a),clean(b)
-    if a is None or b is None:return a is None and b is None
-    return str(a).strip().casefold()==str(b).strip().casefold()
+    return field_match(a, b, "exact")
 
 
 def exact_agreement(row_status, a, b):
@@ -60,21 +59,78 @@ def summarize(group, keys):
         'outside_district_accuracy_established':False}
 
 
+def masked_validation(cells):
+    """Export aggregate checks without model names, record text or source paths.
+
+    This masks labels for analysis. It cannot establish human blinding or a
+    held-out sample, which must be arranged before any reading is collected.
+    """
+    readers = {}
+    groups = defaultdict(list)
+    for c in cells:
+        reader = readers.setdefault(c['model'], f"Reader {len(readers)+1}")
+        tags = (reader, c['year'])
+        for dimension, group in (('field', c['field']), ('page', c['job']),
+                                 ('reference_race', c['reference_race']),
+                                 ('reference_gender', c['reference_gender'])):
+            groups[(*tags, dimension, group)].append(c)
+    result = []
+    for (reader, year, dimension, group), sample in groups.items():
+        rows = {c['row_id']: c['row_status'] for c in sample}
+        truth_count = sum(v != 'extra' for v in rows.values())
+        aligned_count = sum(v == 'aligned' for v in rows.values())
+        result.append({
+            'reader': reader, 'year': year, 'dimension': dimension, 'group': group,
+            'pages': len({c['scan_id'] for c in sample}), 'rows_scored': len(rows),
+            'truth_rows': truth_count, 'extra_rows': len(rows)-truth_count,
+            'missing_rows': truth_count-aligned_count,
+            'row_recall': aligned_count/truth_count if truth_count else None,
+            **cell_metrics(sample),
+        })
+    return result
+
+
 def build(report):
     jobs=report['plan']['jobs'];positions={};payloads={};columns={};scan_provenance=[]
+    references = {}
+    workbook_hashes = {}
+    people = {}
     for i,job in enumerate(jobs,1):
-        frame=pd.read_excel(job['workbook'],sheet_name=job['sheet'])
+        check_year(job.get('year'))
+        if Path(job['workbook']).is_file():
+            workbook_hashes[i] = hashlib.sha256(Path(job["workbook"]).read_bytes()).hexdigest()
+        if job.get("workbook_sha256") and workbook_hashes.get(i) != job["workbook_sha256"]:
+            raise ValueError("The reference workbook has changed. Verify the alignment again.")
+        frame=load_ground_truth(job['workbook'], job['sheet'])
         columns[i]=list(frame.columns)
-        if 'gt_row_start' in job:offset=job['gt_row_start']-1
-        else:
-            pages=split_into_physical_pages(frame,'Line Number')
-            offset=sum(len(p) for p in pages[:job['gt_page']-1])
-        for ix,row in enumerate(truth_for(job)):
-            positions[(i,int(float(row['Line Number'])))]=offset+ix+2 # Excel row, including header
+        references[i], offset, _ = reference_page(
+            frame, job['gt_page'], job['year'], job.get('gt_row_start'), job.get('gt_row_count'),
+            [*job['fields'], 'Race', 'Gender', 'Sex'])
+        for ix,row in enumerate(references[i]):
+            key = (i, line_number(row['Line Number']))
+            positions[key] = offset+ix+2 # Excel row, including header
+            people[key] = row
+    rescored = []
+    scan_results = []
     for summary in report['summary']:
         path=Path(summary['artifact'])
         if not path.is_absolute():path=ROOT/path
         payload=json.loads(path.read_text())
+        job = jobs[summary['job']-1]
+        if (summary.get('workbook_sha256') and summary['workbook_sha256'] != workbook_hashes.get(summary['job'])):
+            raise ValueError("The reference workbook differs from the one used for scoring.")
+        if (payload['model'] != summary['model'] or payload.get('census_year', job['year']) != job['year']
+                or summary['year'] != job['year']):
+            raise ValueError("Reading, year and model disagree with the audit input.")
+        if any(source.get('image_sha256') and payload['image_sha256'] != source['image_sha256']
+               for source in (job, summary)):
+            raise ValueError("Extraction and reference scan do not match.")
+        if (summary['job'], summary['model']) in payloads:
+            raise ValueError("Duplicate job/model in audit input")
+        metrics, detail = score(payload, references[summary['job']], job['fields'])
+        scan_results.append({**summary, **metrics})
+        tags = {k: job.get(k) for k in ('year','image','sheet','gt_page','gt_row_start','gt_row_count')}
+        rescored.extend({**tags, 'job': summary['job'], 'model': summary['model'], **c} for c in detail)
         payloads[(summary['job'],summary['model'])]=payload
         scan_provenance.append({'job':summary['job'],'year':summary['year'],'model':summary['model'],
             'resolved_model':payload.get('resolved_model'),'request_id':payload.get('request_id'),
@@ -82,10 +138,14 @@ def build(report):
             'input_image_size':payload.get('input_image_size'),'pipeline_version':payload.get('pipeline_version'),
             'image':summary['image']})
     cells=[]
-    for original in report['cells']:
+    for original in rescored:
         c=dict(original);job=jobs[c['job']-1];payload=payloads[(c['job'],c['model'])]
         c['scan_id']=payload['image_sha256'][:20]
-        c['row_id']=f'{c["scan_id"]}:line:{c["line"]}'
+        c['row_id']=f'{c["scan_id"]}:job:{c["job"]}:line:{c["line"]}'
+        person = people.get((c['job'], c['line']), {})
+        c['reference_race'] = person.get('Race') if person.get('Race') not in (None, '') else 'Unknown'
+        c['reference_gender'] = next((person[k] for k in ('Gender','Sex')
+                                      if person.get(k) not in (None, '')), 'Unknown')
         c['entry_id']=f'{c["row_id"]}:{c["field"]}'
         c['model_entry_id']=hashlib.sha256((c['model']+c['entry_id']).encode()).hexdigest()[:24]
         c['ground_truth_workbook']=job['workbook'];c['ground_truth_excel_row']=positions.get((c['job'],c['line']))
@@ -97,8 +157,7 @@ def build(report):
         c['alignment_evidence']=job.get('alignment_evidence','not recorded')
         c['requested_model']=payload['model'];c['resolved_model']=payload.get('resolved_model')
         c['image_sha256']=payload['image_sha256'];c['prompt_sha256']=payload['prompt_sha256']
-        c['request_id']=payload.get('request_id');c['raw_exact_match']=exact_agreement(c['row_status'],c['raw'],c['ground_truth'])
-        c['normalized_exact_match']=exact_agreement(c['row_status'],c['extracted'],c['ground_truth'])
+        c['request_id']=payload.get('request_id')
         c['similarity_0_100']=ratio(str(c['extracted']).casefold(),str(c['ground_truth']).casefold()) if c['extracted'] is not None and c['ground_truth'] is not None else None
         c['confidence_probability']=None
         for confidence in payload.get('confidence',[]):
@@ -106,6 +165,7 @@ def build(report):
                 c['confidence_probability']=confidence.get('probabilities',{}).get(c['field'])
         c['confidence_format']='numeric self-report' if c['confidence_probability'] is not None else 'ordinal label only'
         c['discrepancy_type']=('none' if c['match'] else c['row_status']+'_row' if c['row_status']!='aligned'
+            else 'missing_field' if not c['field_present']
             else 'blank_vs_value' if c['raw'] is None or c['ground_truth'] is None
             else 'code_or_vocabulary_review' if c['field']=='Race' else 'value_mismatch')
         if c['field']=='Age' and re.match(r'^\d{4}-\d{2}-\d{2}',str(c['ground_truth'])):
@@ -177,6 +237,8 @@ def build(report):
             'mean_self_reported_probability':sum(c['confidence_probability'] for c in g)/len(g),
             'brier_score':sum((c['confidence_probability']-int(c['match']))**2 for c in g)/len(g)})
     notes=report['notes']+[
+        'Reading artifacts were rescored against the reference with the current comparison rules.',
+        'Masked validation removes reader names. Human blinding and held-out status require independent verification.',
         'Confidence calibration is grouped by model, decade, field and label; pooled accuracy can hide subgroup failures.',
         'Bootstrap intervals resample scans and are withheld below five scans per stratum. Even five scans is not evidence of transportability.',
         'Errors per 1000 are same-domain reference projections, not validated forecasts for uncleaned districts.',
@@ -189,10 +251,10 @@ def build(report):
     overview=[]
     for model,year in sorted({(r['model'],r['year']) for r in report['summary']}):
         group=[c for c in cells if c['model']==model and c['year']==year]
-        scans=[r for r in report['summary'] if r['model']==model and r['year']==year]
+        scans=[r for r in scan_results if r['model']==model and r['year']==year]
         aligned_high=[c for c in group if c['row_status']=='aligned' and c['model_confidence']=='high']
         row_group=[r for r in rows if r['model']==model and r['year']==year]
-        overview.append({**summarize(group,{'year':year,'model':model}),
+        overview.append({**summarize(group,{'year':year,'model':model}), **cell_metrics(group),
             'strict_rows_matched':sum(r['strict_row_match'] for r in row_group),
             'rows_scored_including_extra':len(row_group),
             'strict_row_agreement':sum(r['strict_row_match'] for r in row_group)/len(row_group) if row_group else None,
@@ -206,7 +268,8 @@ def build(report):
             'output_tokens':sum(r.get('output_tokens') or 0 for r in scans)})
     return {'created_utc':report['created_utc'],'started_utc':report.get('started_utc'),
             'overview':overview,'provider_configs':report.get('provider_configs',[]),
-            'scan_results':report['summary'],'scan_provenance':scan_provenance,'rows':rows,'cells':cells,
+            'scan_results':scan_results,'scan_provenance':scan_provenance,'rows':rows,'cells':cells,
+            'masked_validation': masked_validation(cells),
             'discrepancies':[c for c in cells if not c['match']], 'confidence_calibration':calibration,
             'threshold_policies':thresholds,'decade_fields':year_fields,'numeric_confidence':probability,'reliability_bins':reliability,
             'failures':report['failures'],'notes':notes,'plan':report['plan']}
@@ -244,7 +307,7 @@ def main():
     args=parser.parse_args();audit=build(json.loads(args.report.read_text()));audit['decade_inventory']=inventory();audit['variable_coverage']=variable_coverage(audit)
     args.output.mkdir(parents=True,exist_ok=True)
     (args.output/'audit.json').write_text(json.dumps(audit,indent=2,default=str))
-    for key in ('overview','scan_results','scan_provenance','rows','cells','discrepancies','confidence_calibration','threshold_policies','decade_fields','numeric_confidence','reliability_bins','decade_inventory','variable_coverage','failures'):
+    for key in ('overview','scan_results','scan_provenance','rows','cells','discrepancies','confidence_calibration','threshold_policies','decade_fields','numeric_confidence','reliability_bins','decade_inventory','variable_coverage','failures','masked_validation'):
         csv_write(args.output/(key+'.csv'),audit[key])
     print(f'{len(audit["scan_results"])} scan/model results; {len(audit["rows"])} rows; {len(audit["cells"])} cells; {len(audit["discrepancies"])} discrepancies')
 

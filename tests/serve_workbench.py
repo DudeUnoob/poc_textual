@@ -13,9 +13,18 @@ import uvicorn
 def main():
     with tempfile.TemporaryDirectory(prefix="census-ui-") as directory:
         os.environ.update(WORKBENCH_DATA_DIR=directory, CENSUS_PROVIDER="gemini",
+                          PORTKEY_API_KEY="test-only", PORTKEY_MODEL="@offline/gpt-6.3-astra",
+                          PORTKEY_COMPARISON_MODEL="@offline/claude-opus-5-5",
                           WORKBENCH_DATABASE_URL=f"sqlite:///{Path(directory).as_posix()}/ui.db",
                           WORKBENCH_COOKIE_SECURE="0")
         from conftest import ROOT, add_ready_user
+        import form_vision
+        # Local fixtures never send images to Portkey. Simulate a single disagreement.
+        def offline_panel(model, image, keys, columns):
+            cells = {key: {"status": "blank", "text": ""} for key in keys.values()}
+            cells[keys[1]] = {"status": "clear", "text": "Allen" if "astra" in model else "Allan"}
+            return cells, {"resolved": model}
+        form_vision.read_panel = offline_panel
         from test_workspace_golden import _fixture_batch
         from workbench.db import Batch, Page, SessionLocal, User, engine, init_db
         from workbench.workspace import record_upload
@@ -29,6 +38,22 @@ def main():
         uploads = Path(directory) / "scans"
         uploads.mkdir()
         shutil.copyfile(scan, uploads / "sheet_01.png")
+        from openpyxl import Workbook
+        intake = Workbook()
+        sheet = intake.active
+        sheet.title = "Sample"
+        sheet.merge_cells("A1:B1")
+        sheet["A1"] = "Fictional schedule"
+        sheet.append(["Line Number", "Age", "Age", "Identifier", "Occupation", "Computed"])
+        sheet.append([51, "3/12", 0, 23, "None", "=C3+1"])
+        sheet["D3"].number_format = "00000"
+        sheet.append([51, 41, None, 24, '"'])
+        sheet.row_dimensions[4].hidden = True
+        notes = intake.create_sheet("Notes")
+        notes.sheet_state = "hidden"
+        notes.append(["Other heading"])
+        notes.append(["Example"])
+        intake.save(uploads.parent / "fictional.xlsx")
         batch_id, page_id = _fixture_batch()
         with SessionLocal() as session:
             batch = session.get(Batch, batch_id)
@@ -83,7 +108,8 @@ async def run_browser(root, uploads, manifest_batches):
             child = await asyncio.create_subprocess_exec(
                 "node", "node_modules/@playwright/test/cli.js", "test", *sys.argv[1:],
                 cwd=root / "frontend",
-                env={**os.environ, "SCAN_FOLDER": str(uploads), "MANIFEST_BATCHES": json.dumps(manifest_batches), "UI_TEST_URL": f"http://127.0.0.1:{sock.getsockname()[1]}"},
+                env={**os.environ, "SCAN_FOLDER": str(uploads), "INTAKE_XLSX": str(uploads.parent / "fictional.xlsx"),
+                     "MANIFEST_BATCHES": json.dumps(manifest_batches), "UI_TEST_URL": f"http://127.0.0.1:{sock.getsockname()[1]}"},
             )
             code = await child.wait()
         finally:

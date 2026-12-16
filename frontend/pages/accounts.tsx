@@ -22,7 +22,10 @@ export default function Accounts({ users, events, roles, temporary, notice, erro
       {temporary && (
         <Alert ok>
           <strong>{"Temporary password for " + temporary[0]}</strong> <code>{temporary[1]}</code>
-          <div>Shown once. The user must change it at first sign-in.</div>
+          <div>
+            Shown once. Share it privately with the account holder. No reset email is sent.
+            They must change this password when they sign in here.
+          </div>
         </Alert>
       )}
       <section className="panel">

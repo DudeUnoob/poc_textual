@@ -1,7 +1,8 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { ArrowRight, ScanLine } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowRight } from "lucide-react";
 import { Hidden, Alert, Token, useSession } from "./ui";
 import { type Change, type Edit, type View, useLease } from "../lib/review";
+import { Evidence } from "./evidence";
 function History({ items, expanded = false }: { items: Change[]; expanded?: boolean }) {
   const { user } = useSession();
   const finals = items.filter((h) => ["confirmed", "corrected", "unreadable"].includes(h.action));
@@ -28,41 +29,6 @@ function History({ items, expanded = false }: { items: Change[]; expanded?: bool
             </details>
           )}
     </>
-  );
-}
-function Evidence({ batch, page, line, year }: { batch: number; page: number; line: number; year: number }) {
-  const url = "/batches/" + batch + "/pages/" + page;
-  if (year !== 1950)
-    return (
-      <div className="evidence">
-        <div className="line">
-          <ScanLine />
-          {year} census page · Line {line}
-        </div>
-        <div className="scan">
-          <img alt="Full census page" src={url + "/crop?line=" + line} />
-        </div>
-        <a href={url + "/image"} target="_blank" rel="noreferrer">
-          Open original scan
-        </a>
-      </div>
-    );
-  return (
-    <div className="evidence">
-      <div className="line">
-        <ScanLine />
-        Complete census row · Line {line}
-      </div>
-      <div className="crop">
-        <img alt={"Complete census row " + line} src={url + "/crop?line=" + line} />
-      </div>
-      <details>
-        <summary>Open full page for more context</summary>
-        <div className="scan">
-          <img loading="lazy" src={url + "/image"} alt="Full census page" />
-        </div>
-      </details>
-    </div>
   );
 }
 export function ReadOnly({ view: v }: { view: View }) {
@@ -130,10 +96,19 @@ export function Editor({
   const { claim: c, histories, all_fields } = edit;
   const { run_id, page_id, line_number: line } = c.lease_key;
   const warning = useLease(c);
+  const [activeField, setActiveField] = useState<string>();
+  const initialFocus = useRef(true);
+  const shared =
+    c.fields[0]?.reasons.filter(
+      (reason) => c.fields.length > 1 && c.fields.every((f) => f.reasons.includes(reason)),
+    ) ?? [];
+  const compared = c.fields.filter((f) => edit.other?.agrees[f.field_name] !== undefined);
+  const differences = compared.filter((f) => !edit.other?.agrees[f.field_name]).length;
   const form = useRef<HTMLFormElement>(null);
   useEffect(() => {
     const values = form.current?.querySelectorAll<HTMLInputElement>("[data-review-value]");
     values?.[0]?.focus({ preventScroll: true });
+    initialFocus.current = false;
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Enter" || e.isComposing) return;
       if (e.ctrlKey || e.metaKey) {
@@ -170,6 +145,16 @@ export function Editor({
           the history.
         </Alert>
       )}
+      {edit.expectsComparison && compared.length < c.fields.length && (
+        <Alert>Second reading missing for {c.fields.length - compared.length} fields. Check the scan.</Alert>
+      )}
+      {edit.other && (
+        <p className="model-key">
+          {differences} {differences === 1 ? "difference" : "differences"} across {compared.length}{" "}
+          shared fields with {edit.other.model} (run #{edit.other.id}). Amber marks disagreements.
+          Confidence is the model’s own estimate.
+        </p>
+      )}
       <form
         ref={form}
         className="row-review-form"
@@ -182,7 +167,16 @@ export function Editor({
         />
         <div className="sticky">
           <Alert>{warning}</Alert>
-          <Evidence batch={edit.batch.id} year={edit.batch.census_year} page={page_id} line={line} />
+          <Evidence
+            batch={edit.batch.id}
+            year={edit.batch.census_year}
+            page={page_id}
+            line={line}
+            field={activeField}
+            layoutVersion={edit.pageLayout?.version}
+            runId={run_id}
+            position={activeField ? edit.pageLayout?.fields[activeField]?.position : undefined}
+          />
           <div className="line save">
             <label>
               Decision note (optional)
@@ -193,37 +187,69 @@ export function Editor({
             </button>
           </div>
         </div>
+        {shared.length > 0 && (
+          <div className="row-warning">
+            {shared.map((reason) => (
+              <p key={reason}>{reason}</p>
+            ))}
+          </div>
+        )}
         <div className="fields">
           {c.fields.map((f) => {
             const id = f.candidate_id,
-              confidence = f.ai_value ? f.confidence : "low";
+              confidence = f.confidence,
+              score = all_fields.find((d) => d.field_name === f.field_name)?.probability,
+              mapping = edit.pageLayout?.fields[f.field_name],
+              agrees = edit.other?.agrees[f.field_name],
+              differs = agrees === false,
+              reasons = f.reasons.filter((reason) => !shared.includes(reason));
             return (
-              <article key={id} className="panel field">
+              <article key={id} className={"panel field" + (differs ? " disagrees" : "")}>
                 <Hidden values={{ candidate_id: id, ["version_" + id]: f.version }} />
                 <div className="split">
                   <label htmlFor={"value-" + id}>{f.field_name}</label>
-                  <span className={"badge " + confidence}>{confidence}</span>
+                  <span className={"badge " + confidence} title="Confidence estimated by the model">
+                    {confidence}
+                    {score != null ? " · " + Math.round(score * 100) + "%" : ""}
+                  </span>
                 </div>
+                {mapping?.header && <small>Scan heading · {mapping.header}</small>}
+                {mapping?.reading != null && (
+                  <small>Layout transcription · {mapping.reading || "blank"}</small>
+                )}
                 <input
                   id={"value-" + id}
                   data-review-value=""
+                  onPointerDown={() => setActiveField(f.field_name)}
+                  onFocus={() => {
+                    if (!initialFocus.current) setActiveField(f.field_name);
+                  }}
                   autoComplete="off"
                   name={"value_" + id}
                   defaultValue={f.value ?? ""}
                 />
                 <select name={"resolution_" + id} aria-label={"Resolution for " + f.field_name}>
                   <option value="value">Use this reading</option>
+                  <option value="blank">Mark blank on scan</option>
                   <option value="unreadable">Mark unreadable</option>
                   {f.can_defer && <option value="deferred">Defer this field</option>}
                 </select>
-                <small>
-                  {f.reasons.join(" · ") ||
-                    (c.reopened ? "Finished · " + f.status : "Quality-control sample")}
-                </small>
+                {reasons.length ? (
+                  <small>{reasons.join(" · ")}</small>
+                ) : c.reopened ? (
+                  <small>Finished · {f.status}</small>
+                ) : f.status === "sample_review" ? (
+                  <small>Quality-control sample</small>
+                ) : null}
                 {f.value !== f.ai_value ? (
                   <small>AI reading · {f.ai_value ?? "—"}</small>
                 ) : (
                   f.raw_value !== f.ai_value && <small>Raw · {f.raw_value ?? "—"}</small>
+                )}
+                {agrees !== undefined && (
+                  <small className={differs ? "second-reading" : ""}>
+                    {differs ? "Second reading differs" : "Second reading agrees"}
+                  </small>
                 )}
                 <History items={histories[id] || []} />
               </article>

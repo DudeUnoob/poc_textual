@@ -3,6 +3,7 @@ import type { Run, ProgressData } from "../lib/types";
 import { Progress, Post, Alert } from "./ui";
 
 type Options = {
+  layout_count?: number;
   models: { primary: string; comparison: string };
   pipelines: Record<string, { label: string; short: string; description: string }>;
   preselected: string;
@@ -17,6 +18,7 @@ function RunForm({
   pipelines,
   models,
   preselected,
+  layout_count,
   again,
 }: { url: string; again: boolean } & Options) {
   return (
@@ -45,6 +47,13 @@ function RunForm({
         <input type="checkbox" name="compare_pipelines" value="true" />
         Also run the other pipeline for comparison
       </label>
+      {!!layout_count && (
+        <label className="compare-pipelines">
+          <input type="checkbox" name="mapped_fields" value="true" />
+          Use only mapped fields on {layout_count} pages with saved layouts. Other pages keep the
+          standard census fields. This run keeps a snapshot of the mappings.
+        </label>
+      )}
       {Object.values(pipelines).map((p) => (
         <small key={p.short}>
           <strong>{p.short}</strong> · {p.description}
@@ -102,6 +111,8 @@ function RunCard({ run: r, state: s, note }: { run: Run; state: ProgressData; no
         <span className={"badge " + s.status}>{s.status.replaceAll("_", " ")}</span>
       </div>
       <p>{s.message}</p>
+        {s.last_saved_page != null && <small>Last saved page {s.last_saved_page} · {s.last_saved_at}</small>}
+        {s.uncertain_billing && <Alert>Check the provider’s request history before retrying. A request may already have been billed.</Alert>}
       {s.possibly_stalled && (
         <Alert>
           No new checkpoint in 10 minutes. Check recent activity before restarting the worker. The

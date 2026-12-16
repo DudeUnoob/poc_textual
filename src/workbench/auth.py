@@ -14,7 +14,7 @@ import hmac
 import os
 import secrets
 import time
-from collections import defaultdict, deque
+from collections import deque
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -32,8 +32,10 @@ _SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 _SECRET = (os.environ.get("WORKBENCH_SECRET_KEY") or "").encode() or secrets.token_bytes(32)
 COOKIE_SECURE = os.environ.get("WORKBENCH_COOKIE_SECURE", "").lower() in {"1", "true", "yes"}
 
-# In-memory throttle: at most 5 failed sign-ins per email per 15 minutes.
-_FAILURES: dict[str, deque] = defaultdict(deque)
+# Count failures against the current credential. An admin or the CLI may reset
+# the password in a different process. The committed session version identifies
+# the change to every worker without sharing password material.
+_FAILURES: dict[str, tuple[tuple[int, int] | None, deque[float]]] = {}
 MAX_FAILURES, FAILURE_WINDOW = 5, 15 * 60
 
 
@@ -98,7 +100,10 @@ def session_still_valid(token: str | None) -> bool:
 
 def throttled(email: str, now: float | None = None) -> bool:
     now = now or time.time()
-    attempts = _FAILURES[email]
+    entry = _FAILURES.get(normalize_email(email))
+    if entry is None:
+        return False
+    _, attempts = entry
     while attempts and attempts[0] < now - FAILURE_WINDOW:
         attempts.popleft()
     return len(attempts) >= MAX_FAILURES
@@ -106,15 +111,21 @@ def throttled(email: str, now: float | None = None) -> bool:
 
 def authenticate(session: Session, email: str, password: str) -> User | None:
     email = normalize_email(email)
+    user = session.scalar(select(User).where(User.email == email))
+    credential = (user.id, user.session_version) if user else None
+    entry = _FAILURES.get(email)
+    if entry is None or entry[0] != credential:
+        entry = (credential, deque())
+        _FAILURES[email] = entry
     if throttled(email):
         return None
-    user = session.scalar(select(User).where(User.email == email))
     # Hash even for unknown emails so response time doesn't reveal which accounts exist.
     ok = verify_password(password, user.password_hash if user else hash_password("timing-equalizer"))
     if user and user.active and ok:
-        _FAILURES.pop(email, None)
+        if _FAILURES.get(email) is entry:
+            _FAILURES.pop(email, None)
         return user
-    _FAILURES[email].append(time.time())
+    entry[1].append(time.time())
     return None
 
 

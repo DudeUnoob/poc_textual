@@ -1,10 +1,43 @@
 import importlib.util
+import json
 from pathlib import Path
 import pytest
 
 spec = importlib.util.spec_from_file_location('benchmark', Path(__file__).parents[1]/'scripts/census_benchmark.py')
 benchmark = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(benchmark)
+
+
+def _response(lines):
+    records = [{"values": {"Line Number": line, "Surname": "Jones"}} for line in lines]
+    return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"records": records})}}]}
+
+
+@pytest.mark.parametrize("bad", [True, None, "1.5", 0, 43, "unknown"])
+def test_invalid_1850_line_stays_invalid(bad):
+    import portkey_extract as pk
+    with pytest.raises(pk.LineError, match="Invalid printed line"):
+        pk._numbered_records(_response([bad]), 42)
+
+
+@pytest.mark.parametrize("repeat", [True, False])
+def test_numeric_text_and_bounded_duplicate_retry(tmp_path, monkeypatch, repeat):
+    import portkey_extract as pk
+    from PIL import Image
+    image = tmp_path / "page.png"
+    Image.new("L", (80, 80), "white").save(image)
+    prompts = []
+    def fake(endpoint, payload):
+        prompts.append(payload["messages"][1]["content"][0]["text"])
+        return _response([1, "01"] if len(prompts) == 1 or repeat else [" 1 ", "03"]), {}
+    monkeypatch.setattr(pk, "request_json", fake)
+    if repeat:
+        with pytest.raises(pk.LineError, match="Duplicate printed line 1"):
+            pk.extract(image, 1850, ["Surname"])
+    else:
+        result = pk.extract(image, 1850, ["Surname"])
+        assert [r["Line Number"] for r in result["records"]] == [1, 3]
+    assert len(prompts) == 2 and "Duplicate printed line 1" in prompts[1]
 
 def test_missing_and_extra_rows_cannot_score_as_correct_blanks():
     truth=[{'Line Number':1,'Surname':'Jones','Race':None},

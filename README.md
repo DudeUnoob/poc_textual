@@ -26,12 +26,24 @@ by census year, state, county, district and batch. To import a new batch, choose
 a census decade from 1850 through 1950. Enter a state, county and enumeration
 district or precinct, or select an existing suggestion. Keep one location and
 year per batch. Import a folder of authorized scans, confirm page
-order, and identify covers. Choose **Anthropic**, **OpenAI**, or **Both** when
-starting extraction. Both performs an independent read with each model; it does
-not silently replace one provider with another. Use **Compare model drafts** to
-inspect corresponding scan, line and field values. The normal review queue uses
-the latest run with saved candidates; earlier drafts and reviewer decisions are
-preserved. Model agreement and model confidence do not establish correctness.
+order, and identify covers. Choose the primary model, comparison model, or both.
+With both, each model reads independently. Review stays on the selected run once
+work starts. Use **Compare model drafts** to inspect corresponding scan, line
+and field values. Model agreement and model confidence alone cannot establish correctness.
+
+### Local review and release
+
+- **Check a spreadsheet** previews one XLSX worksheet, including hidden content,
+  and lets you save a mapping profile and record manual scan anchors. Downloads
+  are unaligned drafts. No records are imported into a batch.
+- **Check rows & release** compares the expected positions with returned cells.
+  Confirm positions on each scan and explain exclusions. Return missing fields
+  to human review. Compare any saved form corrections from the same layout revision.
+- **Export draft** is available during review. The status CSV distinguishes pending
+  work, missing cells, documented exclusions, blanks, unreadable entries and readings.
+  An administrator can approve a verified snapshot once all checks pass.
+- See the [analyst walkthrough](docs/REVIEW_AND_UNSEEN_FORMS.md) and
+  [local recovery drill](docs/LOCAL_RESTORE.md).
 
 ### Extraction pipeline: default or Transcription Pearl
 
@@ -94,8 +106,17 @@ npm ci --prefix frontend
 npm run build --prefix frontend
 ```
 
-On macOS or Linux, use `.venv/bin/python`. Run the web app and worker in separate
-terminals with `PYTHONPATH=src`:
+For the local preview with its saved accounts, uploads and queue in
+`outputs/row-preview/workbench`, start both services from one terminal.
+This starts processing queued batches immediately and can incur provider charges.
+
+```
+./.venv/Scripts/python.exe scripts/start_local.py
+```
+
+Keep that terminal open. Do not start another worker for the same database.
+On macOS or Linux, use `.venv/bin/python`. For a separately configured database,
+run the web app and worker in separate terminals with `PYTHONPATH=src`.
 
 ```
 python -m uvicorn workbench.web:app --host 127.0.0.1 --port 8000

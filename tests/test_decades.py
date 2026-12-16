@@ -59,6 +59,6 @@ def test_decade_round_trip(tmp_path, monkeypatch, year):
         session.commit()
         export = create_export(session, batch)
         assert export.summary["schema_year"] == year and export.summary["state"] == "Texas"
-        row, = json.loads((Path(export.directory) / "reviewed_records.json").read_text())
+        row, = json.loads((Path(export.directory) / "draft_records.json").read_text())
         assert row["Line Number"] == line and row[gender] == "Male" and row[birthplace] == "Texas"
         assert set(row) == {"Page Number", "Line Number", *schema.fields}

@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Generator, Iterator
 
-from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text,
+from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, LargeBinary, String, Text,
                         create_engine, event)
 from sqlalchemy.engine import Engine
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -77,6 +77,90 @@ class Page(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     batch: Mapped[Batch] = relationship(back_populates="pages")
     candidates: Mapped[list["FieldCandidate"]] = relationship(back_populates="page", cascade="all, delete-orphan")
+
+
+class LayoutSource(Base):
+    """One immutable upload or one reference to a verified page in a batch."""
+    __tablename__ = "layout_sources"
+    id: Mapped[int] = mapped_column(primary_key=True, default=next_identity)
+    page_id: Mapped[int | None] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), unique=True)
+    filename: Mapped[str] = mapped_column(String(300))
+    original: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    sha256: Mapped[str] = mapped_column(String(64))
+    detection: Mapped[dict] = mapped_column(JSON, deferred=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class FormTemplate(Base):
+    __tablename__ = "form_templates"
+    id: Mapped[int] = mapped_column(primary_key=True, default=next_identity)
+
+
+class TemplateRevision(Base):
+    __tablename__ = "template_revisions"
+    template_id: Mapped[int] = mapped_column(ForeignKey("form_templates.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    layout: Mapped[dict] = mapped_column(JSON)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("layout_sources.id", ondelete="SET NULL"))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class LayoutRevision(Base):
+    __tablename__ = "layout_revisions"
+    source_id: Mapped[int] = mapped_column(ForeignKey("layout_sources.id", ondelete="CASCADE"), primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    template_id: Mapped[int | None] = mapped_column(Integer)
+    template_version: Mapped[int | None] = mapped_column(Integer)
+    layout: Mapped[dict] = mapped_column(JSON)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    __table_args__ = (ForeignKeyConstraint(
+        ["template_id", "template_version"], ["template_revisions.template_id", "template_revisions.version"]
+    ),)
+
+
+class FormRun(Base):
+    """One independently checkpointed pair per immutable layout revision."""
+    __tablename__ = "form_runs"
+    id: Mapped[int] = mapped_column(primary_key=True, default=next_identity)
+    source_id: Mapped[int] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer)
+    models: Mapped[list] = mapped_column(JSON)
+    digest: Mapped[str] = mapped_column(String(64))
+    protocol: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))
+    errors: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    __table_args__ = (
+        ForeignKeyConstraint(["source_id", "version"],
+                             ["layout_revisions.source_id", "layout_revisions.version"]),
+        Index("uq_form_run_revision", "source_id", "version", unique=True),
+    )
+
+
+class FormReading(Base):
+    __tablename__ = "form_readings"
+    run_id: Mapped[int] = mapped_column(ForeignKey("form_runs.id"), primary_key=True)
+    model_index: Mapped[int] = mapped_column(primary_key=True)
+    tile: Mapped[int] = mapped_column(primary_key=True)
+    readings: Mapped[dict] = mapped_column(JSON)
+    provenance: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class FormDecision(Base):
+    __tablename__ = "form_decisions"
+    run_id: Mapped[int] = mapped_column(ForeignKey("form_runs.id"), primary_key=True)
+    cell: Mapped[str] = mapped_column(String(161), primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    choice: Mapped[str] = mapped_column(String(20))
+    value: Mapped[str | None] = mapped_column(Text)
+    reviewer: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 class ExtractionRun(Base):

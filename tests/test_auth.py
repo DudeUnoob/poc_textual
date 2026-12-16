@@ -113,6 +113,33 @@ def test_repeated_failures_are_throttled(client):
     assert blocked.status_code == 401 and "Too many failed attempts" in blocked.text
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_fresh_temporary_password_works_immediately_after_lockout(client, existing):
+    from workbench import auth, users
+    from workbench.db import SessionLocal
+
+    email = f"blocked-{existing}@example.edu".lower()
+    if existing:
+        add_ready_user(email)
+    with SessionLocal() as session:
+        for _ in range(auth.MAX_FAILURES):
+            assert auth.authenticate(session, email, "wrong-password-here") is None
+        assert auth.throttled(email)
+
+    temporary = users.reset_user(email) if existing else users.add_user(email)
+    response = _sign_in(client, email.upper(), temporary)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/account/password"
+    assert not auth.throttled(email)
+    use_csrf(client)
+    new = "my-replacement-password"
+    changed = client.post("/account/password", data={"current": temporary, "new": new, "confirm": new})
+    assert changed.status_code == 200
+    fresh = TestClient(client.app)
+    assert _sign_in(fresh, email, temporary).status_code == 401
+    assert _sign_in(fresh, email, new).headers["location"] == "/"
+
+
 def test_throttle_window_expires_and_success_resets_the_count():
     from workbench import auth
     from workbench.db import SessionLocal
