@@ -1,0 +1,13 @@
+ts	phase	decision	why	evidence	result
+2026-12-15T22:40:50.8749800-06:00	inventory	Keep source online	Preflight before downtime	e08413d	104 pages 21800 candidates 20 decisions SQLite OK
+2026-12-15T22:40:50.8779792-06:00	isolation	Separate production RDS and S3	Retain staging	sg-0e32b96ef054f0cca	private DB creating and versioned bucket enabled
+2026-12-15T22:43:26.7440553-06:00	backup	Verify independent SQLite backup and files	Preserve rollback	66a559a8-1b86-4213-8b09-0f4b51fc4eec	scans and exports pass, legacy checkpoints lack checksum
+2026-12-15T22:43:26.7460555-06:00	checkpoint	Compare legacy IDs and values	Require match after existing text conversion	4fe51de2-9ebf-4360-9c98-7cc3872a8db5	52 pages 21800 fields 190 numeric strings no semantic differences
+2026-12-15T22:45:25.3577270-06:00	rehearsal	Start current release against copied SQLite	Check rollback startup	4fdb45ea-d549-43cc-a54d-078cf3e5cae6	login and health passed
+2026-12-15T22:45:25.3597307-06:00	roles	Verify TLS runtime cannot create schema objects or delete audit rows	Restrict web and worker access	4fdb45ea-d549-43cc-a54d-078cf3e5cae6	passed
+2026-12-15T22:45:25.3637307-06:00	schema	Initialize separate empty workbench schema	Prevent rehearsal mixing	edeb85b9-e038-4586-8715-02a9883403dd	migration passed
+2026-12-15T22:49:14.5599028-06:00	import	Compare source and all S3 versions twice	Validate before downtime	2c21a2c6-30cc-4673-9ca6-c851b6617f43	213 artifacts and database pass
+2026-12-15T22:49:14.5629074-06:00	release	Stop and compare the source again	Avoid lost writes	4a896c5e-6ea3-4c5f-95fe-692ea855eb02	comparison passed; activating 82180ad
+2026-12-15T22:51:14.4964069-06:00	startup	Check web and worker	First assertion preceded first heartbeat	4a896c5e-6ea3-4c5f-95fe-692ea855eb02	web healthy worker pending
+2026-12-15T22:51:14.4984074-06:00	verification	Recheck live reads and TLS	Prove live storage works	a8f52e19-1953-4a1e-94ae-bceeafc9af9e	passed
+2026-12-15T22:51:14.5044070-06:00	verification	Check repeated worker heartbeat and S3 versioning	Confirm stable ownership	96fadcae-7bc0-4cba-8fb1-3b29a40dd04c	passed
