@@ -26,13 +26,15 @@ import pipelines
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
+from . import storage
+from .migrations import is_at_head
 from . import admin, auth, csrf, layouts, transcriptions, workspace, coverage, spreadsheets
 from .worker_health import worker_health
-from .db import Batch, Export, ExtractionRun, FieldCandidate, LayoutSource, Page, SessionLocal, User, init_db, write_tx
+from .db import Batch, Export, ExtractionRun, FieldCandidate, LayoutSource, Page, SessionLocal, User, begin_write, engine, init_db, write_tx
 from .frontend import FRONTEND, NO_STORE, STATIC, pick, render, renderer
 from .policy import policy_summary
 from .progress import now_iso, progress_data, run_snapshot, update_progress
-from .row_grid import cached_grid, render_row_crop
+from .row_grid import detect, cached_grid, render_row_crop
 from .schema import SCHEMAS, get_schema
 from .services import (ManifestLocked, batch_ready, can_delete_draft, delete_draft, manifest_order, create_export, import_files, lock_manifest,
                        manifest_locked, review_queue_count, review_run_id_for, unlock_manifest,
@@ -73,6 +75,7 @@ def extraction_config(total_pages: int, model: str | None = None, year: int = 19
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    storage.check()
     with SessionLocal() as session:
         recover_storage(session)
         transcriptions.recover_transcriptions(session)
@@ -196,6 +199,7 @@ def password_page(request: Request):
 def change_password(request: Request, current: str = Form(...), new: str = Form(...), confirm: str = Form(...)):
     error = None
     with SessionLocal() as session:
+        begin_write(session)
         user = session.get(User, request.state.user.id)
         if not auth.verify_password(current, user.password_hash):
             error = "Current password is incorrect."
@@ -224,8 +228,12 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
 
 @app.get('/healthz')
 def health():
-    with SessionLocal() as session:
-        session.execute(text('SELECT 1'))
+    if storage.CLOUD:
+        if not is_at_head(engine):
+            raise HTTPException(503, "Schema migration required.")
+    else:
+        with SessionLocal() as session:
+            session.execute(text("SELECT 1"))
     return {'status':'ok'}
 
 
@@ -857,7 +865,7 @@ async def run_events(request: Request, run_id: int):
 def full_image(batch_id: int, page_id: int):
     with SessionLocal() as session:
         page = page_or_404(session, batch_id, page_id)
-        return Response(scan_bytes(page), headers=NO_STORE, media_type=mimetypes.guess_type(page.stored_path)[0] or "image/jpeg")
+        return Response(scan_bytes(page), headers=NO_STORE, media_type=mimetypes.guess_type(page.original_filename)[0] or "image/jpeg")
 
 
 @app.get("/batches/{batch_id}/pages/{page_id}/crop")
@@ -892,7 +900,7 @@ def row_crop(batch_id: int, page_id: int, line: int, field: str | None = None,
             spacing = row["bottom"] - row["top"]
             mode = mode or "layout"
         try:
-            grid = cached_grid(page.sha256, schema.year, page.stored_path)
+            grid = detect(data, schema.year) if storage.CLOUD else cached_grid(page.sha256, schema.year, page.stored_path)
             crop = render_row_crop(BytesIO(data), line, schema, field, grid=grid, offset=offset,
                                    center=center, center_x=center_x, spacing=spacing,
                                    layout=saved.layout if saved else None)
@@ -1164,6 +1172,17 @@ def export_batch(request: Request, batch_id: int, mode: str = Form("draft"), sig
         return RedirectResponse(f"/exports/{export.id}", status_code=303)
 
 
+@app.get("/batches/{batch_id}/exports")
+def list_exports(batch_id: int):
+    with SessionLocal() as session:
+        if not session.get(Batch, batch_id):
+            raise HTTPException(404, "Batch not found")
+        exports = session.scalars(select(Export).where(Export.batch_id == batch_id).order_by(Export.version.desc()))
+        return [{"id": e.id, "version": e.version, "status": e.summary.get("status", "legacy"),
+                 "files": sorted(e.summary.get("files", {}))}
+                for e in exports if e.summary.get("status") != "writing"]
+
+
 @app.get("/exports/{export_id}")
 def export_detail(request: Request, export_id: int):
     with SessionLocal() as session:
@@ -1188,6 +1207,15 @@ def download_export(export_id: int, filename: str):
         legacy = {"reviewed_records.csv", "reviewed_records.xlsx", "reviewed_records.json", "audit.json"}
         if filename not in (hashes if hashes is not None else legacy):
             raise HTTPException(status_code=404, detail="Unknown export file")
+        if storage.CLOUD:
+            if not hashes:
+                raise HTTPException(409, "Missing export checksums.")
+            try:
+                data = storage.read(session, "export", export.id, filename, hashes[filename])
+            except (ValueError, OSError):
+                raise HTTPException(409, "Export file failed verification.") from None
+            return Response(data, media_type=mimetypes.guess_type(filename)[0] or "application/octet-stream",
+                            headers={**NO_STORE, "Content-Disposition": f'attachment; filename="{filename}"'})
         path = (Path(export.directory) / filename).resolve()
         if not path.is_file() or path.parent != Path(export.directory).resolve():
             raise HTTPException(status_code=404, detail="Export file not found")

@@ -22,7 +22,7 @@ class WorkerBusy(RuntimeError):
 
 def _paths():
     # Key ownership on the database, even if launchers use different working directories.
-    name = engine.url.database
+    name = engine.url.database if engine.dialect.name == "sqlite" else None
     db = Path(name).resolve() if name and name != ":memory:" else DATA_DIR / "workbench.db"
     return db.with_name(db.name + ".worker-lock"), db.with_name(db.name + ".heartbeat")
 

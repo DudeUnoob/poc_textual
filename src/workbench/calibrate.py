@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from compare import compare
 
-from .db import CalibrationBand, SessionLocal, init_db
+from .db import CalibrationBand, SessionLocal, init_db, write_tx
 
 
 def record_calibration(extracted: str, ground_truth: str, sheet: str, page: int, year: int) -> dict:
@@ -36,7 +36,7 @@ def record_calibration(extracted: str, ground_truth: str, sheet: str, page: int,
             if candidate is None:
                 continue
             observed.setdefault((field, candidate.get("model_confidence", "low")), []).append(result["match"])
-    with SessionLocal() as session:
+    with SessionLocal() as session, write_tx(session):
         for (field, confidence), matches in observed.items():
             band = session.scalar(select(CalibrationBand).where(
                 CalibrationBand.census_year == year, CalibrationBand.field_name == field,
@@ -48,7 +48,6 @@ def record_calibration(extracted: str, ground_truth: str, sheet: str, page: int,
             band.total = (band.total or 0) + len(matches)
             band.correct = (band.correct or 0) + sum(matches)
             band.updated_at = datetime.utcnow()
-        session.commit()
     return {"metrics": metrics, "bands": {f"{field}:{confidence}": {"total": len(values), "correct": sum(values)} for (field, confidence), values in observed.items()}}
 
 

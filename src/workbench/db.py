@@ -7,6 +7,7 @@ from typing import Generator, Iterator
 from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, LargeBinary, String, Text,
                         create_engine, event)
 from sqlalchemy.engine import Engine
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -26,10 +27,21 @@ class IdentityCounter(Base):
 
 def next_identity(context):
     # One atomic increment per inserted object, even for a multi-row flush.
-    stmt = sqlite_insert(IdentityCounter).values(key="workbench", last_id=1_000_000_001)
+    insert = pg_insert if context.connection.dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(IdentityCounter).values(key="workbench", last_id=1_000_000_001)
     return context.connection.scalar(stmt.on_conflict_do_update(
         index_elements=[IdentityCounter.key], set_={"last_id": IdentityCounter.last_id + 1}
     ).returning(IdentityCounter.last_id))
+
+
+class Artifact(Base):
+    __tablename__ = "artifacts"
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    owner: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(unique=True)
+    version: Mapped[str]
+    sha256: Mapped[str]
 
 
 class PendingRemoval(Base):
@@ -345,7 +357,10 @@ def install_sqlite_hooks(target: Engine) -> None:
 
 
 ensure_directories()
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
+engine = create_engine(DATABASE_URL, **(
+    dict(connect_args={"check_same_thread": False}) if DATABASE_URL.startswith("sqlite") else
+    dict(pool_size=5, max_overflow=3, pool_pre_ping=True, isolation_level="READ COMMITTED")
+))
 install_sqlite_hooks(engine)
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
@@ -358,9 +373,7 @@ def write_tx(session: Session) -> Iterator[Session]:
     Commits on success and rolls back on any error. The session must not already be in
     a transaction, otherwise the lock would be taken too late to protect earlier reads.
     """
-    if session.in_transaction():
-        raise RuntimeError("write_tx() needs a session with no open transaction; commit or roll back first.")
-    session.connection(execution_options={WRITE_TX_OPTION: True})
+    begin_write(session)
     try:
         yield session
         session.commit()
@@ -369,11 +382,30 @@ def write_tx(session: Session) -> Iterator[Session]:
         raise
 
 
+def begin_write(session: Session):
+    if session.in_transaction():
+        raise RuntimeError("write_tx() needs a session with no open transaction; commit or roll back first.")
+    conn = session.connection(execution_options={WRITE_TX_OPTION: True})
+    if conn.dialect.name == "postgresql":
+        conn.exec_driver_sql("SELECT pg_advisory_xact_lock(643859)")
+
+
+def read_snapshot(session: Session):
+    conn = session.connection()
+    conn.exec_driver_sql("BEGIN" if conn.dialect.name == "sqlite" else
+                         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+
+
 def init_db() -> None:
     """Create missing tables and apply pending schema migrations (one runner at a time)."""
     from .migrations import migrate
     ensure_directories()
-    migrate(engine)
+    if engine.dialect.name == "postgresql":
+        from .migrations import is_at_head
+        if not is_at_head(engine):
+            raise RuntimeError("Run python -m workbench.postgres before startup.")
+    else:
+        migrate(engine)
 
 
 def session_scope() -> Generator:

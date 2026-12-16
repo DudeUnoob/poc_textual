@@ -348,6 +348,8 @@ def main():
     with TemporaryDirectory() as directory:
         os.environ["WORKBENCH_DATA_DIR"] = directory
         os.environ["WORKBENCH_DATABASE_URL"] = "sqlite://"
+        os.environ.pop("WORKBENCH_S3_BUCKET", None)
+        os.environ.pop("WORKBENCH_S3_PREFIX", None)
         data, objects = preflight(args.source.resolve())
         if args.dry_run:
             offline(data, objects, Path(directory))
