@@ -5,7 +5,7 @@ An analyst can adjust a detected form grid, reuse its structure on another scan,
 ## Sub-features
 
 - `edit-layout` changes headers, mappings, row labels and cell text.
-- `reuse-template` applies saved structure and preserves each page's own text and edits.
+- `reuse-template` copies the grid, labels and mappings without copying the source page's readings.
 - `review-cell` saves a correction and finds it again in the reviewed queue.
 
 ## How to get to it (user POV)
@@ -24,4 +24,5 @@ An analyst can adjust a detected form grid, reuse its structure on another scan,
 
 ## Gotchas
 
+- Applying a template clears manual cell text in the destination draft after confirmation. Use `Undo` before saving to restore it. The source page keeps its own readings.
 - The two responses come from the fixture's replacement of the external provider call. This verifies the workbench's review and correction flow. Model quality and provider availability require separate evidence.
