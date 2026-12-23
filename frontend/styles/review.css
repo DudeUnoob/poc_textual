@@ -1,13 +1,7 @@
-/* The review desk. The margin rule runs from the top bar to the save bar, and the line number
-   stands in it at every level: beside the paper, beside the row, beside the page. */
+/* The review desk. One line sets off the margin from the top bar to the save bar, and the line
+   number stands in it at every level: beside the paper, beside the row, beside the page. */
 .desk {
-  --desk-rule: linear-gradient(
-      90deg,
-      var(--color-margin-rule) 0 1px,
-      #0000 1px 3px,
-      var(--color-margin-rule) 3px 4px
-    )
-    var(--desk-margin) 0 / 4px 100% no-repeat;
+  --desk-rule: linear-gradient(var(--color-border) 0 0) var(--desk-margin) 0 / 1px 100% no-repeat;
 }
 .room .desk {
   display: grid;
@@ -224,7 +218,7 @@
   position: relative;
   overflow: auto hidden;
   background: var(--color-scan-well);
-  border-left: 4px double var(--color-margin-rule);
+  border-left: 1px solid var(--color-border);
   scrollbar-width: thin;
   scrollbar-color: var(--color-border-strong) transparent;
   cursor: grab;
@@ -555,7 +549,7 @@
   position: sticky;
   left: 0;
   z-index: 2;
-  border-right: 4px double var(--color-margin-rule);
+  border-right: 1px solid var(--color-border);
 }
 .sheet thead th:first-child {
   z-index: 4;

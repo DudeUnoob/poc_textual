@@ -42,7 +42,6 @@
   --color-border: light-dark(#e0dfd5, #343d47);
   --color-border-strong: light-dark(#b3bcc2, #53606d);
   --color-border-field: var(--slate-grey);
-  --color-margin-rule: light-dark(var(--powder-blue), #a1b5d880);
 
   /* Brand, actions and selection */
   --color-brand-primary: light-dark(#4c5c6d, var(--powder-blue));

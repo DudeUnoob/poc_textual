@@ -825,22 +825,12 @@ html[data-side-wide="open"] .app.rail {
   display: none;
 }
 
-/* A page of the ledger. The double rule marks a margin, and what orders the page hangs in it. */
+/* An ordinary page. What orders the page hangs in the margin beside it. */
 main.wrap {
   position: relative;
   min-width: 0;
   padding: 30px 40px 96px calc(var(--page-inset) + var(--margin-column) + 28px);
   --page-inset: max(0px, calc((100% - 1240px) / 2));
-}
-main.wrap::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(var(--page-inset) + var(--margin-column));
-  width: 4px;
-  border: solid var(--color-margin-rule);
-  border-width: 0 1px;
 }
 main.wrap > * {
   max-width: 1068px;
@@ -849,7 +839,7 @@ main.room {
   min-width: 0;
   background: var(--color-surface);
 }
-/* Hangs an item in the margin, right-aligned against the rule. */
+/* Hangs an item in the margin, right-aligned beside the page. */
 .hang {
   position: absolute;
   right: calc(100% + 40px);
@@ -1404,7 +1394,7 @@ details.fold > summary:hover {
   stroke: var(--color-border-subtle);
 }
 .plate .margin {
-  stroke: var(--color-margin-rule);
+  stroke: var(--color-border);
 }
 .plate .ink {
   stroke: var(--color-border-strong);
@@ -1799,9 +1789,6 @@ dialog[open]::backdrop {
   main.wrap {
     padding: 22px 16px calc(48px + var(--tabbar-height));
     min-height: calc(100dvh - 54px);
-  }
-  main.wrap::before {
-    display: none;
   }
   .hang {
     position: static;

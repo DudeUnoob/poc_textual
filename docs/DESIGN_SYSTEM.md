@@ -7,8 +7,9 @@ and the whole app follows. Nothing else in `frontend/` may contain a colour valu
 
 The Workbench looks like the ledgers it reads.
 
-- **Margin rule.** A double rule runs down every ordinary page. Years, step numbers, line numbers
-  and people hang in the margin beside it. It folds away under 860 px.
+- **Margin.** Every ordinary page keeps a quiet column on its left, with no line down it. Years, step
+  numbers and people hang there. It folds away under 860 px. On the review desk, where the margin
+  holds line numbers, one thin line in `--color-border` sets it off. Never draw a double rule.
 - **Ticks.** Progress is drawn as ruled strokes, one mark for each step of the work. A state has its
   own shape as well as its colour: short is to do, full is done, broken is set aside, a dot is taken.
 - **Reading rule.** On the review desk a lens moves over the handwriting. The value that will be
@@ -23,7 +24,7 @@ Five colours make the palette.
 | Porcelain | `#fffcf7` | The page |
 | Frosted mint | `#e4f0d0` | The sidebar, and the column or row that is selected |
 | Tea green | `#c2d8b9` | The chosen page in the sidebar, the sign-in panel |
-| Powder blue | `#a1b5d8` | Main buttons, the slip under the handwriting, the margin rule |
+| Powder blue | `#a1b5d8` | Main buttons, the slip under the handwriting |
 | Slate grey | `#738290` | The mark, the edges of fields, the focus ring |
 
 They are too light for body text on a light page, so text uses darker shades of slate, and the

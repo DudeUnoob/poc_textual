@@ -24,7 +24,7 @@ export function Plate({ scene }: { scene: keyof typeof scenes }) {
       {[0, 1, 2, 3, 4].map((i) => (
         <path key={i} className="ruled" d={"M9 " + (27.5 + i * 18.5) + "h138"} />
       ))}
-      <path className="margin" d="M37.5 5v102M40.5 5v102" />
+      <path className="margin" d="M38.5 5v102" />
       {scenes[scene].map((row, i) => {
         const y = 17 + i * 18.5,
           [a, b] = lengths[i];

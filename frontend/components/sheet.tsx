@@ -5,8 +5,8 @@ import type { Column, Sheet, SheetCell, SheetRow } from "../lib/review";
 import { said, type Cell, type Draft } from "../lib/cells";
 import type { Activity } from "../lib/types";
 
-/** The line column, up to and including the margin rule. The desk keeps the same margin. */
-const LINE = 68;
+/** The line column with the thin line that ends it. The desk keeps the same margin. */
+const LINE = 65;
 
 type State = { kind: string; tag: string };
 

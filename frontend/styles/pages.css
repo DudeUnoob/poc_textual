@@ -56,12 +56,12 @@
   box-shadow: var(--shadow-4);
   overflow: hidden;
 }
-/* The margin of a ledger page, with the line the rule is on */
+/* The margin, with the line number the lens is on */
 .showing > div::before {
   content: "";
   position: absolute;
   inset: 0 auto 0 48px;
-  border-left: 4px double var(--color-margin-rule);
+  border-left: 1px solid var(--color-border);
 }
 .showing-ink {
   position: relative;
@@ -401,7 +401,7 @@ main .slim {
   padding: 12px 0;
   border-bottom: 1px solid var(--color-border-subtle);
 }
-/* The whole row answers the pointer, up to the margin rule. */
+/* The whole row answers the pointer, up to the margin. */
 .batch-card::before {
   content: "";
   position: absolute;
@@ -495,7 +495,7 @@ main .slim {
   margin-left: 6px;
 }
 
-/* A batch, step by step. The marks stand on the margin rule. */
+/* A batch, step by step. The marks stand at the edge of the margin. */
 .batch {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 248px;
