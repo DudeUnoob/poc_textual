@@ -9,6 +9,14 @@ type Field = {
   ai_value: string | null;
   status: string;
 };
+export type ClaimField = Field & {
+  raw_value: string | null;
+  version: number;
+  confidence: string;
+  priority: number;
+  can_defer: boolean;
+  reasons: string[];
+};
 export type Claim = {
   tab_id: string;
   token: string;
@@ -16,29 +24,48 @@ export type Claim = {
   lease_key: { page_id: number; run_id: number; line_number: number };
   page_number: number;
   reopened: boolean;
-  fields: (Field & {
-    raw_value: string | null;
-    version: number;
-    confidence: string;
-    priority: number;
-    can_defer: boolean;
-    reasons: string[];
-  })[];
+  fields: ClaimField[];
 };
+export type Span = [number, number];
+export type Column = {
+  name: string;
+  label: string;
+  note: string | null;
+  span: Span | null;
+  rank: number;
+  /** The reader was asked for this column, so an empty cell in it needs an answer. */
+  asked: boolean;
+};
+export type Carried = { value: string; origin: string };
+export type SheetCell = { value: string | null; status: string | null; carried: Carried | null };
+export type SheetRow = {
+  line: number;
+  open: boolean;
+  /** Open, and everything left on it was set aside for later. */
+  deferred: boolean;
+  cells: SheetCell[];
+};
+export type Sheet = { page_id: number; columns: Column[]; rows: SheetRow[]; more: Column[] };
 type Common = { batch: Batch; snap: Snapshot; since: string; tab_id: string };
 type Row = { page: Page; line_number: number; row_url: string };
 export type Edit = Common &
   Row & {
     mode: "form";
     claim: Claim;
+    sheet: Sheet;
     histories: Record<number, Change[]>;
     all_fields: Draft[];
     pageLayout?: {
       version: number;
-      fields: Record<string, { position: number; header: string; reading: string | null }>;
+      fields: Record<string, { span: Span; header: string; reading: string | null }>;
     } | null;
     expectsComparison?: boolean;
-    other?: { model: string; id: number; agrees: Record<string, boolean> } | null;
+    other?: {
+      model: string;
+      id: number;
+      values: Record<string, string | null>;
+      agrees: Record<string, boolean>;
+    } | null;
   };
 export type View = Common & {
   mode: "view";
@@ -53,7 +80,12 @@ export type View = Common & {
 type Submission = Common &
   Row & {
     action: string;
-    submission: { token?: string; submission_id: string; rationale?: string };
+    submission: {
+      token?: string;
+      submission_id: string;
+      rationale?: string;
+      added?: { column: string; resolution: string; value: string | null }[];
+    };
     fields: {
       candidate_id: number;
       field_name: string;
@@ -61,6 +93,8 @@ type Submission = Common &
       resolution: string;
       value: string;
     }[];
+    /** Every column of the row, in the order of the spreadsheet. */
+    order: string[];
   };
 export type Refusal = Submission &
   (

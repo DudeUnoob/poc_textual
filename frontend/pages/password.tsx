@@ -1,11 +1,11 @@
-import { Title, Alert, PasswordInput, Post, useSession } from "../components/ui";
+import { Alert, PasswordInput, Post, Title, useSession } from "../components/ui";
 export { getServerSideProps } from "../lib/server";
 export default function Password({ done, error }: { done: boolean; error?: string }) {
   const { user } = useSession();
   return (
-    <section className="panel narrow">
+    <section className="slim">
       <Title>Change password</Title>
-      <h1>Change password</h1>
+      <h1>{user.must_change_password ? "Choose your own password" : "Change password"}</h1>
       {done ? (
         <>
           <Alert ok>Password changed. Your other browsers have been signed out.</Alert>
@@ -16,9 +16,9 @@ export default function Password({ done, error }: { done: boolean; error?: strin
       ) : (
         <>
           {user.must_change_password && (
-            <Alert>
-              Enter the temporary password you just used to sign in, then choose a new password.
-            </Alert>
+            <p>
+              Enter the temporary password you just signed in with, then a new one only you know.
+            </p>
           )}
           <Alert>{error}</Alert>
           <Post to="/account/password" className="stack">

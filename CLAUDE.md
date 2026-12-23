@@ -1,7 +1,7 @@
 # Census OCR Extraction — Proof of Concept
 ## CLAUDE.md — Full Project Context
 
-For browser verification, follow the [Census Review Workbench verification guide](skills/verify-census-workbench/SKILL.md) from the repository root.
+For browser verification, follow the [Records Workbench verification guide](skills/verify-census-workbench/SKILL.md) from the repository root.
 
 For pstack tasks, use the [repository model policy](pstack-models.md) when choosing a model or reasoning budget. Use its role map in place of pstack's bundled defaults.
 
@@ -17,6 +17,72 @@ The core problem: Ancestry.com's OCR transcripts of handwritten census scans hav
 significant errors. The goal is to use a modern vision LLM to read the raw scan
 images directly and produce structured records — then measure accuracy against
 human-cleaned ground truth data.
+
+The census is the **first kind of record, not the only one**. The review app, the
+**Records Workbench**, is meant to take in any scanned table: other census years,
+passenger lists, parish registers, ledgers, invoices, and later other sources such as
+existing spreadsheets and OCR output. Read the next section before you change the app.
+
+---
+
+## The Workbench Accepts Any Kind of Record
+
+**Rule: never limit a screen, route, prompt or check to 1850–1950 or to the census.**
+What we know about the census is extra help for census pages. Everything has to work
+without it.
+
+A batch says what its pages are (`Batch` in `src/workbench/db.py`):
+
+| Field | Meaning | Census batch | Any other batch |
+|---|---|---|---|
+| `record_type` | Kind of record, free text | `"U.S. census"` (`schema.CENSUS`) | `"Passenger list"` |
+| `census_year` | Selects the known form | any year from 1700 to 2099 | `0` |
+| `period` | Date in the team's own words | empty | `"March 1907"` or empty |
+| `columns` | Columns to read, in spreadsheet order | empty for 1850–1950, unless the team names its own | named at import or in the batch's **Columns** step |
+
+How to work with it:
+
+- Ask `schema_for(batch)` for the columns to read, `batch_order(batch, names)` for their
+  order and `workbook_columns(batch)` for every column a reviewer may fill in. Do not look
+  up `SCHEMAS[year]` yourself. `schema_for(batch).fields` is empty while nobody has named
+  the columns, and reading is refused until they do.
+- Knowledge that belongs to one census year (race note, household numbers, code lists,
+  measured row grid, printed line count) is looked up by year and must answer "nothing
+  special" for a year or record it has not seen. Keep it in `schema.py`, `sheet.py`,
+  `row_grid.py` and `form_columns.py`, out of the pages.
+- Non-census pages snap to the field too. `layouts.found_layout` finds the ruled lines and
+  columns on the scan. Columns are matched to the batch's names in order, and one extra
+  first column is taken as the printed line numbers.
+- The reader is told what the page is (`portkey_extract.page_of`). Census prompts must stay
+  exactly as they are when you add a kind of record, because the accuracy figures were
+  measured with them.
+- Lists of kinds and dates in the interface come from the batches that exist. Never write
+  out a list of years.
+- Say "page", "row", "column", "record" in shared screens. Use "census", "enumeration
+  district" or "household" only where the batch is a census batch.
+- To teach the app a new kind of record, start with a batch and its columns. Add code only
+  for a rule the team can state and test, such as a code list. `tests/test_any_records.py`
+  shows the whole path.
+
+Not built yet: importing a finished transcript or an OCR spreadsheet as the first draft of
+a reading. **Spreadsheets** previews a workbook and maps its columns, and it does not
+create records.
+
+### Interface rules
+
+- Type: Geist for the interface, Geist Mono for line numbers and keys, and Atkinson
+  Hyperlegible Next (`--read`) for every transcribed value, because it keeps I, l, 1, O and
+  0 apart. All three are bundled. Nothing loads from a font service.
+- Colours, radii and shadows are tokens at the top of `frontend/styles/app.css`. Neutral
+  ground, black primary buttons, one blue for the current cell and links, one yellow for
+  "look here on the scan". Do not add another accent.
+- The sidebar holds the main pages and the kinds of record. It shrinks to icons on the
+  review desk and the layout editor, and becomes a top bar under 860 px.
+- Keep what reviewers asked for: the strip snaps to the field, the page reads as a
+  spreadsheet in the cleaned workbook's column order, a correct row takes one key press,
+  and choices nobody has to make stay folded away.
+- Touch targets are 44 px on phones, text contrast is at least 4.5:1, and every flow works
+  from the keyboard and with reduced motion.
 
 ---
 

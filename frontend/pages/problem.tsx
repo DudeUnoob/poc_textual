@@ -1,13 +1,19 @@
-import { Title, Back } from "../components/ui";
+import { Title } from "../components/ui";
+import { Plate } from "../components/plate";
 export { getServerSideProps } from "../lib/server";
 export default function Problem({ detail, code }: { detail: string; code: number }) {
   return (
-    <section className="panel narrow">
+    <section className="blank">
       <Title>Request failed</Title>
-      <div className="kicker">Error {code}</div>
-      <h1>{code === 404 ? "Page not found" : "Request failed"}</h1>
+      <Plate scene="lost" />
+      <h1>{code === 404 ? "We can’t find that page" : "That didn’t work"}</h1>
       <p role="alert">{detail}</p>
-      <Back />
+      <div className="line">
+        <a className="button" href="/">
+          All batches
+        </a>
+        <small>Error {code}</small>
+      </div>
     </section>
   );
 }

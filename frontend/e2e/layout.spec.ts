@@ -35,64 +35,78 @@ test("edit detected fields and reuse a template without carrying over cell text"
   const click = async (name: string) => page.getByRole("button", { name, exact: true }).click();
   await upload("sample-a.png");
   const source = page.url();
-  await page.getByLabel("Observed header 1", { exact: true }).fill("Name as written");
-  await page.getByLabel("Mapped field 1", { exact: true }).fill("Full name");
+  // A heading row copied from a spreadsheet names the columns in order.
+  await page.getByLabel("Column 2 name", { exact: true }).evaluate((box) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text", "Years\tCalling\tTown\n");
+    box.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+    );
+  });
+  for (const [i, name] of ["Years", "Calling", "Town"].entries())
+    await expect(page.getByLabel(`Column ${i + 2} name`, { exact: true })).toHaveValue(name);
+  await page.getByLabel("Column 1 name", { exact: true }).focus();
+  await page.getByLabel("Column 1 printed heading", { exact: true }).fill("Name as written");
+  await page.getByLabel("Column 1 name", { exact: true }).fill("Full name");
   await click("Rows");
   await click("Split row");
-  await page.getByLabel("Printed line or label").fill("1B");
+  await page.getByLabel("Row 2 printed line").fill("1B");
   await click("Cells");
   await page.getByLabel("Cell text").fill("Sample entry");
-  await click("Save as template");
-  await page.getByLabel("Template name").fill("Register");
+  const templates = page.getByLabel("Template", { exact: true });
+  await templates.click();
+  await page.getByLabel("Save this page as a template").fill("Register");
   await click("Save new template");
   await expect(page.getByText("Page and template saved.")).toBeVisible();
   await page.reload();
   await click("Rows");
-  await click("Next row");
-  await expect(page.getByLabel("Printed line or label")).toHaveValue("1B");
+  await click("Show row 2");
+  await expect(page.getByLabel("Row 2 printed line")).toHaveValue("1B");
   await click("Cells");
   await expect(page.getByLabel("Cell text")).toHaveValue("Sample entry");
   await upload("sample-b.png");
   expect(page.url()).not.toBe(source);
-  await page.getByLabel("Reusable template").selectOption({ label: "Register · v1" });
-  await click("Apply template");
-  await expect(page.getByLabel("Mapped field 1", { exact: true })).toHaveValue("Full name");
+  await templates.click();
+  await click("Use Register · v1");
+  await expect(page.getByLabel("Column 1 name", { exact: true })).toHaveValue("Full name");
   await click("Rows");
-  await click("Next row");
-  await expect(page.getByLabel("Printed line or label")).toHaveValue("1B");
+  await click("Show row 2");
+  await expect(page.getByLabel("Row 2 printed line")).toHaveValue("1B");
   await click("Cells");
   await expect(page.getByLabel("Cell text")).toHaveValue("");
   await click("Save page");
   await expect(page.getByText("Page layout saved.")).toBeVisible();
   await page.getByRole("link", { name: "Transcribe cells" }).click();
-  await expect(page.getByText("gpt-6.3-astra", { exact: true })).toBeVisible();
+  await expect(page.getByText("GPT 6.3 Astra", { exact: true })).toBeVisible();
   await click("Send to both models");
   await expect(page.getByText("1 flagged for review")).toBeVisible();
   await expect(page.getByText("Allen", { exact: true })).toBeVisible();
   await expect(page.getByText("Allan", { exact: true })).toBeVisible();
-  await page.getByLabel("Corrected text").fill("Allin");
+  await page.getByLabel("Neither is right").fill("Allin");
   await click("Save correction");
-  await expect(page.getByText("0 flagged for review")).toBeVisible();
+  await expect(page.getByText("Row 1, Full name saved as Allin")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Show", exact: true })).toHaveValue("flagged");
+  await expect(page.getByRole("heading", { name: "Nothing left here" })).toBeVisible();
   await page.reload();
-  await page.getByLabel("Review queue").selectOption("reviewed");
-  await expect(page.getByText(/Reviewed · Allin/)).toBeVisible();
+  await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("reviewed");
+  await expect(page.getByText("Reviewed as Allin")).toBeVisible();
   await page.getByRole("link", { name: "Layout editor" }).click();
   await expect(page.getByRole("link", { name: "Review transcription" })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   // Later page-only edits must survive opening a template from the library.
   await page.goto(source);
-  await page.getByLabel("Mapped field 1", { exact: true }).fill("Changed on one page");
+  await page.getByLabel("Column 1 name", { exact: true }).fill("Changed on one page");
   await click("Save page");
   await expect(page.getByText("Page layout saved.")).toBeVisible();
   await page.goto("/layouts");
   await page.getByRole("link", { name: "Edit Register · v1" }).click();
   await expect(page.getByText(/This page differs from Register/)).toBeVisible();
-  await expect(page.getByLabel("Mapped field 1", { exact: true })).toHaveValue(
+  await expect(page.getByLabel("Column 1 name", { exact: true })).toHaveValue(
     "Changed on one page",
   );
   await click("Rows");
-  await click("Next row");
+  await click("Show row 2");
   await click("Cells");
   await expect(page.getByLabel("Cell text")).toHaveValue("Sample entry");
 });

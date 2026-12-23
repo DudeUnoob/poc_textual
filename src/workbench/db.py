@@ -57,7 +57,13 @@ class Batch(Base):
     name: Mapped[str] = mapped_column(String(200))
     county: Mapped[str] = mapped_column(String(120))
     state: Mapped[str] = mapped_column(String(80))
-    census_year: Mapped[int] = mapped_column(Integer)
+    # What the pages are, in the team's own words. census_year picks the printed form we know and
+    # is 0 for every other kind of record, whose date (any text) is ``period``.
+    record_type: Mapped[str] = mapped_column(String(80), default="U.S. census", server_default="U.S. census")
+    census_year: Mapped[int] = mapped_column(Integer, default=0)
+    period: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # The columns to read, in the order the spreadsheet should have. NULL means the form's own.
+    columns: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     enumeration_district: Mapped[str] = mapped_column(String(80))
     source_reference: Mapped[str | None] = mapped_column(Text, nullable=True)
     ground_truth_path: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -73,6 +79,10 @@ class Batch(Base):
     # Page number/type are locked once review_run_id is set; an admin unlock (audited) lifts it.
     manifest_unlocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     pages: Mapped[list["Page"]] = relationship(back_populates="batch", cascade="all, delete-orphan")
+
+    @property
+    def when(self) -> str:
+        return str(self.census_year) if self.census_year else self.period or ""
 
 
 class Page(Base):

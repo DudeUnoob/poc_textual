@@ -1,9 +1,9 @@
 ---
 name: verify-census-workbench
-description: "Verify the Census Review Workbench web UI through its local Playwright journeys when changing or checking batch intake, row review, exports, form layouts, or spreadsheet intake."
+description: "Verify the Records Workbench web UI through its local Playwright journeys when changing or checking batch intake, row review, exports, form layouts, or spreadsheet intake."
 ---
 
-# Verify the Census Review Workbench
+# Verify the Records Workbench
 
 Any agent with access to this checkout and a terminal can follow this guide. Use the repository's Playwright launcher with an installed browser.
 
@@ -11,7 +11,7 @@ The browser UI is the primary surface. FastAPI serves the public routes and laun
 
 ## Launch
 
-From the repository root on Windows, use the documented Python 3.12 and Node.js 24 setup. Chrome is the fixture default. Set `$env:PW_CHANNEL = 'msedge'` if using an installed Edge browser. Install dependencies if needed, then build the current checkout before driving it. Finish the build before running the fixture since runs share `frontend/.next`.
+From the repository root on Windows, use the documented Python 3.12 and Node.js 24 setup. Chrome is the fixture default. Set `$env:PW_CHANNEL = 'msedge'` if using an installed Edge browser, or `chromium` for the build Playwright installs. On Linux and macOS use `.venv/bin/python` and `npm`. Install dependencies if needed, then build the current checkout before driving it. Finish the build before running the fixture since runs share `frontend/.next`.
 
 ```powershell
 python -m venv .venv
@@ -20,7 +20,7 @@ npm.cmd ci --prefix frontend
 npm.cmd run build --prefix frontend
 ```
 
-The drive command starts and owns one server for the selected tests. `tests/serve_workbench.py` creates a fresh temporary directory, initializes and migrates SQLite, and seeds fixture accounts, batches, a workbook and a copy of the tracked Bastrop scan. The fixture binds an OS-assigned loopback port and runs Chrome with an isolated browser context. Separate fixture runs can share a completed build. Give each run its own evidence directory.
+The drive command starts and owns one server for the selected tests. `tests/serve_workbench.py` creates a fresh temporary directory, initializes and migrates SQLite, and seeds fixture accounts, batches, a workbook and a copy of the tracked Bastrop scan. The fixture binds an OS-assigned loopback port and runs Chrome with an isolated browser context. Separate fixture runs can share a completed build. Give each run its own evidence directory. Run at most two at a time on a laptop. With four, a save has taken longer than the 5 seconds an assertion waits.
 
 Use the fixture for local verification. `scripts/start_local.py` serves saved local state and starts a worker that can process queued jobs. The fixture skips launching that worker and replaces the form transcription provider call with a canned response. The hosted deployment, worker and live model calls need separate verification.
 

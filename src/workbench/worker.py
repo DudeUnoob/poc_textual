@@ -14,8 +14,9 @@ from .config import RUNS_DIR, ensure_directories
 from .db import Artifact, ExtractionRun, FieldCandidate, Page, SessionLocal, begin_write, engine, write_tx
 from .migrations import wait_for_head
 from .progress import classify_failure, now_iso, progress_data, update_progress
-from .schema import get_schema
+from .schema import SCHEMAS, schema_for
 from .services import persist_extraction, verified_scan
+from .sheet import page_fields
 from .worker_health import WorkerBusy, worker_owner
 
 
@@ -113,7 +114,7 @@ def _process_next_run() -> bool:
                 raise ValueError("The batch manifest changed after this run was queued. Start a new run.")
             pages = [p for p in all_pages if p.kind == "census"]
             if not pages:
-                raise ValueError("No census pages remain for this run.")
+                raise ValueError("No pages to read remain for this run.")
             completed_pages = session.scalar(select(func.count(func.distinct(FieldCandidate.page_id))).where(
                 FieldCandidate.run_id == run.id
             )) or 0
@@ -188,16 +189,20 @@ def _process_next_run() -> bool:
                     # response pauses the run for an explicit decision to retry.
                     update_progress(run, pending_page_id=page.id, uncertain_billing=False)
                     session.commit()
+                    config = run.config or {}
+                    # The columns this run was queued with, even if the form's or the batch's changed since.
+                    asked, known = page_fields(run, page), SCHEMAS.get(page.batch.census_year)
                     with storage.scan_path(page, data) as image:
                         records, diagnostics, candidates = extract_with_review_data(
                             image, page.batch.census_year, model=model,
                             event_callback=on_extraction_event,
                             use_crops=bool((run.config or {}).get("use_crops", True)),
-                            expected_lines=get_schema(page.batch.census_year).expected_lines,
+                            expected_lines=schema_for(page.batch).expected_lines,
                             strategy=(run.config or {}).get("strategy", "adaptive_full_page"),
                             n_blocks=int((run.config or {}).get("n_blocks", 3)),
                             parallelism=int((run.config or {}).get("parallelism", 3)),
-                            **({"mapped_fields": schema["fields"]} if schema else {}),
+                            **({"mapped_fields": asked} if schema or not known or asked != known.fields else {}),
+                            **({"record": config["record"]} if config.get("record") else {}),
                         )
                     if schema:
                         diagnostics["page_schema"] = schema
@@ -233,7 +238,7 @@ def _process_next_run() -> bool:
                 update_progress(
                     run,
                     phase="completed",
-                    message=f"Completed all {len(pages)} census pages",
+                    message=f"Completed all {len(pages)} pages",
                     completed_pages=len(pages),
                     current_page=None,
                     current_filename=None,
@@ -278,7 +283,7 @@ def main() -> None:
     try:
         with worker_owner():
             recovered = _recover_interrupted_runs()
-            print(f"Census review worker started (checked {recovered} interrupted runs)")
+            print(f"Review worker started (checked {recovered} interrupted runs)")
             while True:
                 if not _process_next_run():
                     time.sleep(2)

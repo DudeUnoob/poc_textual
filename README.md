@@ -1,8 +1,9 @@
-# Census review workbench
+# Records Workbench
 
-Read handwritten U.S. population census scans through Portkey, retain model
-confidence and raw text, compare drafts against manually cleaned records, and
-review every unresolved field before export.
+Read scanned tables and registers through Portkey, retain model confidence and raw
+text, compare drafts against manually cleaned records, and review every unresolved
+field before export. Handwritten U.S. population census schedules are the first kind
+of record. Any other form works the same way once you name its columns.
 
 ## Analyst workbench
 
@@ -11,7 +12,7 @@ catalog model routes:
 
 ```
 PORTKEY_MODEL=@your_openai_catalog/gpt-6.3-astra
-PORTKEY_COMPARISON_MODEL=@your_anthropic_catalog/claude-opus-5-5
+PORTKEY_COMPARISON_MODEL=@your_anthropic_catalog/claude-opus-5-6
 ```
 
 Start the web app and single checkpointing worker:
@@ -21,26 +22,55 @@ docker compose config --quiet
 docker compose up --build -d
 ```
 
-Open http://127.0.0.1:8000. Use **My batches** or **All batches** and filter
-by census year, state, county, district and batch. To import a new batch, choose
-a census decade from 1850 through 1950. Enter a state, county and enumeration
-district or precinct, or select an existing suggestion. Keep one location and
-year per batch. Import a folder of authorized scans, confirm page
-order, and identify covers. Choose the primary model, comparison model, or both.
+Open http://127.0.0.1:8000. Use **My batches** or **All batches**, pick a kind of
+record from the menu or the sidebar, or search by name, place and date.
+
+To import, choose **Import scans**, then a folder, then the **Kind of record**:
+
+- **U.S. census.** Enter the year, state, county and enumeration district or precinct.
+  The columns of the 1850 to 1950 population schedules are already known. For another
+  year, name the columns yourself.
+- **Something else.** Say what it is, such as a passenger list or a parish register. A
+  date, a region, a place and a volume are optional.
+
+Name the columns at import or later in the **Columns** step of the batch. Type them, paste
+the heading row from Excel, take them from a workbook, or reuse a list the team already
+has. Keep one kind of form per batch. Then confirm the page order and identify covers.
+Choose the primary model, comparison model, or both.
 With both, each model reads independently. Review stays on the selected run once
 work starts. Use **Compare model drafts** to inspect corresponding scan, line
 and field values. Model agreement and model confidence alone cannot establish correctness.
 
+### Reviewing a row
+
+Each scan opens as a spreadsheet page, one row per printed line. Census columns follow the
+order of the cleaned workbooks (`schemas/column_order.json`), and other records follow the
+order in which their columns were named. The strip above it
+follows the cell you are in. Type over a wrong value, press Enter for the next cell,
+and press Ctrl+Enter to save the row and open the next one. Values you leave alone are
+saved as read, so a correct row takes one key press.
+
+- **Household numbers.** When only the head of a household has a dwelling or family
+  number, the lines below show the same number in italics with "from line N". Saving
+  the row accepts it. Type over it, or choose **Leave it blank**.
+- **Race in 1850 and 1860.** An empty race cell shows "not marked?" and a note, because
+  enumerators rarely filled it in. It is never filled for you and is exported blank.
+- **Columns the reader missed.** Choose **Add a column** to bring back a column the reader
+  left out. On a census page this also offers every other column of that year's workbook. Its values are saved, audited and exported like the rest.
+- **Confidence.** Choose the rating in the bar above the sheet, such as **97% sure**, to
+  see where it comes from. The model rates its own reading, and nobody has checked that number against the answers.
+
 ### Local review and release
 
-- **Check a spreadsheet** previews one XLSX worksheet, including hidden content,
+- **Spreadsheets** previews one XLSX worksheet, including hidden content,
   and lets you save a mapping profile and record manual scan anchors. Downloads
   are unaligned drafts. No records are imported into a batch.
-- **Check rows & release** compares the expected positions with returned cells.
+- **Check rows & release**, under **Release** on the batch page, compares the expected positions with returned cells.
   Confirm positions on each scan and explain exclusions. Return missing fields
   to human review. Compare any saved form corrections from the same layout revision.
 - **Export draft** is available during review. The status CSV distinguishes pending
   work, missing cells, documented exclusions, blanks, unreadable entries and readings.
+  `not_checked` marks an empty cell in a column that reviewers added on other lines.
   An administrator can approve a verified snapshot once all checks pass.
 - See the [analyst walkthrough](docs/REVIEW_AND_UNSEEN_FORMS.md) and
   [local recovery drill](docs/LOCAL_RESTORE.md).
@@ -58,9 +88,9 @@ Each run also chooses a **pipeline**:
   to fields (`src/pearl_extract.py`). Pearl reports no confidence, so every Pearl
   field goes to human review and is never auto-accepted.
 
-On the batch page, choose **Pipeline for review and export** before starting
-extraction. Check **Also run the other pipeline for comparison** to see both
-drafts in **Compare model drafts**. Each pipeline runs once per selected model.
+On the batch page, open **Reading**, then **More options**, and choose **Pipeline for
+review and export** before starting extraction. Check **Also run the other pipeline for
+comparison** to see both drafts in **Compare model drafts**. Each pipeline runs once per selected model.
 With both models, the primary model supplies the review draft.
 
 The comparison pipeline stays out of review and exports even if it finishes
@@ -68,7 +98,7 @@ first. If the chosen run fails before saving a page, use **Resume** after
 resolving the error. Older requests using `pipeline=both` retain their original
 Default-first order and temporary comparison fallback.
 
-Use **Start another extraction** to repeat extraction. Once someone starts
+Use **Start a new run** to repeat extraction. Once someone starts
 review, the batch stays pinned to that run until an explicit switch. Existing
 decisions stay with their original run.
 
@@ -78,10 +108,13 @@ The ground-test CLI takes the same choice:
 `python scripts/census_ground_test.py prepare ... --pipeline default|pearl|both`.
 `PEARL_MAX_OUTPUT_TOKENS` sets Pearl's per-pass output allowance.
 
-Both catalog pipelines use the same decade-specific population fields for
-extraction, review and export. The audit includes the location and batch name.
-Earlier schedules show the full scan with the line number for reference.
-Only 1950 has calibrated row crops. The 1890 option uses a limited population
+Both catalog pipelines read the columns of the batch for extraction, review and export.
+Those are the known census fields, or the ones you named. The audit includes the kind of
+record, the location and the batch name.
+Row and column positions are found from the printed rules. Census pages start from
+measurements of sample sheets for every decade except 1890. On any other form the ruled
+table is found on the scan itself. The bar above the scan says when a position is only an
+estimate. The 1890 option uses a limited population
 schema because there is no cleaned 1890 workbook in this project. Separate
 slave schedules are outside this workflow. Legacy Gemini supports 1950 only.
 Cross-decade ground-truth tests use the benchmark CLI below. Portkey predictions

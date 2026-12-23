@@ -94,6 +94,8 @@ def row_form(html):
     ids = fields["candidate_id"] if isinstance(fields["candidate_id"], list) else [fields["candidate_id"]]
     values = {cid: form.select_one(f'input[name="value_{cid}"]')["value"] for cid in ids}
     names = {cid: form.select_one(f'label[for="value-{cid}"]').get_text() for cid in ids}
+    # A browser posts the text box of every column still to fill in, next to its hidden name.
+    fields["added_value"] = [box["value"] for box in form.select('input[name="added_value"]')]
     return {"action": form["action"], "fields": fields, "ids": ids, "values": values, "names": names}
 
 

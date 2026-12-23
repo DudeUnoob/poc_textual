@@ -1,10 +1,31 @@
-export type Batch = {
-  id: number;
-  name: string;
+export const CENSUS = "U.S. census";
+/** What a batch holds: any kind of record, from any year or none. */
+export type Described = {
+  record_type: string;
+  when: string;
   county: string;
   state: string;
-  census_year: number;
   enumeration_district: string;
+};
+export const kindOf = (b: Described) => [b.record_type, b.when].filter(Boolean).join(" · ");
+export const placeOf = (b: Described) =>
+  [
+    [b.county, b.state].filter(Boolean).join(", "),
+    b.enumeration_district &&
+      (b.record_type === CENSUS ? "District " : "") + b.enumeration_district,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+/** Column names the team already uses, for a kind of record or in a saved template. */
+export type Known = { name: string; record: boolean; columns: string[] };
+
+export type Batch = Described & {
+  id: number;
+  name: string;
+  /** False for anything that is not a U.S. census. */
+  census: boolean;
+  /** The highest line number a page can have. */
+  max_line: number;
   source_reference?: string;
   manifest_unlocked: boolean;
   review_run_id: number | null;

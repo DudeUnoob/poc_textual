@@ -1,4 +1,4 @@
-"""Reconcile physical positions against returned fields before a census release."""
+"""Reconcile physical positions against returned fields before a release."""
 from collections import Counter, defaultdict
 from hashlib import sha256
 import json
@@ -14,8 +14,9 @@ from .db import (AuditEvent, Batch, ExtractionRun, FieldCandidate, FormDecision,
                  Page, ReviewDecision, ReviewLease,
                  SessionLocal, write_tx)
 from .frontend import render
-from .row_grid import MEASURED, ESTIMATED
-from .schema import get_schema
+from .row_grid import MEASURED
+from .schema import schema_for
+from .sheet import addable, page_fields
 from .services import FINAL_STATUSES, batch_ready, record_audit, review_run_id_for, verified_scan
 
 router = APIRouter()
@@ -50,7 +51,7 @@ def parse_lines(value, maximum):
 
 def _lines(s, page, run, observed):
     revision = layouts.review_layout(s, page, run)
-    maximum = get_schema(page.batch.census_year).expected_lines
+    maximum = schema_for(page.batch).expected_lines
     if revision:
         labels = [r["label"].strip() for r in revision.layout["rows"]]
         if all(re.fullmatch(r"[0-9]{1,3}", x) and 1 <= int(x) <= maximum for x in labels):
@@ -58,20 +59,15 @@ def _lines(s, page, run, observed):
             if numbers == sorted(set(numbers)):
                 return set(numbers), "Saved layout v" + str(revision.version)
         return set(), "Ambiguous labels in layout. Check each position manually."
-    grid = MEASURED.get(page.batch.census_year) or ESTIMATED.get(page.batch.census_year)
+    grid = MEASURED.get(page.batch.census_year)
     if not grid:
         return set(), "Unknown layout. Count the positions on the scan."
     first = 51 if grid[0] == 50 and observed and min(observed) > 50 else 1
     return set(range(first, first + grid[0])), "Estimated from schedule. Verify both ends."
 
 
-def _fields(run, page):
-    return run.config.get("page_schemas", {}).get(str(page.id), {}).get(
-        "fields", get_schema(page.batch.census_year).fields)
-
-
 def _scope(page, run):
-    return _digest([run.id, page.id, page.sha256, page.page_number, _fields(run, page),
+    return _digest([run.id, page.id, page.sha256, page.page_number, page_fields(run, page),
                     run.config.get("review_layouts", {}).get(str(page.id))])
 
 
@@ -150,7 +146,7 @@ def _proposals(s, page, run):
 
 
 def _check_page(s, page, run, rows, event):
-    fields = _fields(run, page)
+    fields = page_fields(run, page)
     observed = {r.line_number for r in rows}
     expected, basis = _lines(s, page, run, observed)
     scope = _scope(page, run)
@@ -162,13 +158,15 @@ def _check_page(s, page, run, rows, event):
     required = {(line, f) for line in expected - excluded for f in fields}
     missing = required - counts.keys()
     duplicates = sum(v-1 for v in counts.values())
-    extra = counts.keys() - required
+    # Columns a reviewer filled in beyond the reader's list are welcome, on lines that belong.
+    welcome = addable(run, page) - set(fields)
+    extra = {(line, f) for line, f in counts.keys() - required if line not in expected - excluded or f not in welcome}
     pending = sum(r.status not in FINAL_STATUSES | {"auto_accepted"} or
                   (r.status in FINAL_STATUSES and r.latest_action != r.status) for r in rows)
     issues = []
     proposals, unmatched = _proposals(s, page, run)
     if proposals:
-        issues.append(f"{len(proposals)} saved form readings need a census decision.")
+        issues.append(f"{len(proposals)} saved form readings need a decision.")
     if not approved:
         issues.append("Check line numbers against the scan.")
     if duplicates:
@@ -190,6 +188,18 @@ def _check_page(s, page, run, rows, event):
             "missing_count": len(missing), "pending": pending, "fields": fields}
 
 
+def _added(pages, rows):
+    """Columns reviewers filled in where the reader was not asked for them, and on how many lines."""
+    asked = {p["page_id"]: set(p["fields"]) for p in pages}
+    filled = defaultdict(set)
+    for r in rows:
+        if r.field_name not in asked.get(r.page_id, {r.field_name}):
+            filled[r.field_name].add((r.page_id, r.line_number))
+    return [{"field": name, "filled": len(cells),
+             "lines": sum(len(set(p["expected"]) - set(p["excluded"])) for p in pages if name not in p["fields"])}
+            for name, cells in filled.items()]
+
+
 def report(s, batch, *, verify=False):
     run_id = review_run_id_for(s, batch.id)
     run = s.get(ExtractionRun, run_id) if run_id else None
@@ -199,7 +209,7 @@ def report(s, batch, *, verify=False):
         blockers.append(reason)
     if not run or run.batch_id != batch.id:
         return {"run_id": None, "pages": [], "blockers": blockers + ["No review run is available."],
-                "signature": "", "editable": False}
+                "signature": "", "editable": False, "added": []}
     if run.status != "completed":
         blockers.append("Finish extraction before checking coverage.")
     if batch.manifest_unlocked:
@@ -255,16 +265,17 @@ def report(s, batch, *, verify=False):
                 checked["issues"].append("Check differences against the scan after both readings finish.")
         pages.append(checked)
     if by_page or second:
-        blockers.append("Some readings no longer belong to census pages in this batch.")
+        blockers.append("Some readings no longer belong to a page to read in this batch.")
     editable = not blockers
     remaining = sum(bool(p["issues"]) for p in pages)
     if remaining:
-        blockers.append(f"{remaining} pages need attention.")
+        blockers.append("1 page needs attention." if remaining == 1 else f"{remaining} pages need attention.")
     if not rows:
         blockers.append("No records to release.")
     signature = _digest([scans, run.id, peer.id if peer else None, pages, [list(r) for r in rows]])
     return {"run_id": run_id, "pages": pages, "blockers": blockers, "editable": editable,
-            "signature": signature, "manifest": scans, "model": run.model, "peer_id": peer.id if peer else None,
+            "signature": signature, "added": _added(pages, rows), "manifest": scans, "model": run.model,
+            "peer_id": peer.id if peer else None,
             "prompt_version": run.prompt_version, "layouts": run.config.get("review_layouts", {})}
 
 
@@ -310,7 +321,7 @@ def promote(request: Request, batch_id: int, page_id: int, token: str = Form(...
             value = entry["current"]
             action = "unreadable" if candidate.status == "unreadable" else "confirmed"
         else:
-            raise HTTPException(422, "Choose the saved reading or finish census review first.")
+            raise HTTPException(422, "Choose the saved reading or finish the review first.")
         page.batch.review_run_id = run.id
         _apply_decision(s, candidate, reviewer=request.state.user.email, action=action, value=value,
                         rationale=entry["tag"] + " · " + choice, based_on_version=candidate.version,
@@ -345,7 +356,7 @@ def check(request: Request, batch_id: int, page_id: int, run_id: int = Form(...)
             verified_scan(page)
         except (OSError, ValueError):
             raise HTTPException(409, "Cannot verify the original scan.") from None
-        maximum = get_schema(batch.census_year).expected_lines
+        maximum = schema_for(batch).expected_lines
         try:
             expected, skipped = parse_lines(lines, maximum), parse_lines(excluded, maximum)
         except ValueError as exc:
@@ -360,7 +371,7 @@ def check(request: Request, batch_id: int, page_id: int, run_id: int = Form(...)
             raise HTTPException(422, "Explain exclusions or a changed range in up to 500 characters.")
         if not observed <= expected - skipped:
             raise HTTPException(422, "A returned record cannot be hidden. Include it and check the reading.")
-        required = {(n, field) for n in expected - skipped for field in _fields(run, page)}
+        required = {(n, field) for n in expected - skipped for field in page_fields(run, page)}
         for n, field in sorted(required - existing):
             s.add(FieldCandidate(run_id=run.id, page_id=page.id, line_number=n, field_name=field,
                                  source_pass="missing", model_confidence="unknown", row_legibility="unknown",

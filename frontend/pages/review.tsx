@@ -1,55 +1,89 @@
-import { useState, useEffect, useRef, type ReactNode } from "react";
-import { Back, Alert, Hidden, Title, Token, useStream, useSession, Live } from "../components/ui";
-import { Editor, ReadOnly } from "../components/row";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, Check } from "lucide-react";
+import {
+  Alert,
+  Hidden,
+  Live,
+  Progress,
+  Title,
+  Token,
+  useSession,
+  useStream,
+} from "../components/ui";
+import { Desk, ReadOnly, type Saving } from "../components/row";
+import { Plate } from "../components/plate";
 import { Refused } from "../components/refusal";
-import type { Screen, Busy } from "../lib/review";
-import type { Activity } from "../lib/types";
+import type { Busy, Screen } from "../lib/review";
 export { getServerSideProps } from "../lib/server";
 
-type ClaimButton = (label: string, fields?: Record<string, number>, primary?: boolean) => ReactNode;
+type Fields = Record<string, string | number>;
+type ClaimButton = (label: string, fields?: Fields, primary?: boolean) => ReactNode;
+
 function Reserved({ screen: s, claim, left }: { screen: Busy; claim: ClaimButton; left: number }) {
-  const url = "/review/rows/next?batch_id=" + s.batch.id;
+  const back = <a href={"/batches/" + s.batch.id}>Back to {s.batch.name}</a>;
   if (s.kind === "all_reserved")
     return (
-      <section className="panel busy">
+      <section className="blank">
+        <Plate scene="held" />
         <h1>All remaining rows are reserved by others.</h1>
         <p>
-          {left} rows left. {s.result.reserved_by.join(", ")} are reviewing them. Rows become available
-          after about two minutes of inactivity.
+          {left} rows left, open with {s.result.reserved_by.join(", ")}. A row frees up about two
+          minutes after its reviewer stops working.
         </p>
         <div className="line">
           {claim("Try again", {}, true)}
-          <a href={"/batches/" + s.batch.id}>Back to {s.batch.name}</a>
+          {back}
         </div>
       </section>
     );
   const own = s.kind === "own_tab";
+  const take = claim(
+    own ? "Continue here" : "Retry",
+    { page_id: s.page.id, line: s.line_number, ...(own ? { takeover: 1 } : {}) },
+    own,
+  );
+  const skip = (
+    <a
+      className={own ? "button secondary" : "button"}
+      href={
+        "/review/rows/next?batch_id=" +
+        s.batch.id +
+        "&skip_page_id=" +
+        s.page.id +
+        "&skip_line=" +
+        s.line_number
+      }
+    >
+      Go to next row
+    </a>
+  );
   return (
-    <section className="panel busy">
-      <div className="kicker">{"Page " + s.page.page_number + " · Line " + s.line_number}</div>
+    <section className="blank">
+      <Plate scene="held" />
       <h1>
         {own
           ? "You have this row open in another tab. Continue here?"
           : s.result.holder_email + " is reviewing this row."}
       </h1>
       <p>
+        {"Page " + s.page.page_number + " · Line " + s.line_number + ". "}
         {own
-          ? "Continuing moves the reservation here. The other tab can no longer save this row."
-          : "Their reservation expires about two minutes after they stop working."}
+          ? "Continuing moves the row here. The other tab can no longer save it."
+          : "It frees up about two minutes after they stop working."}
       </p>
       <div className="line">
-        {claim(
-          own ? "Continue here" : "Retry",
-          { page_id: s.page.id, line: s.line_number, ...(own ? { takeover: 1 } : {}) },
-          own,
+        {own ? (
+          <>
+            {take}
+            {skip}
+          </>
+        ) : (
+          <>
+            {skip}
+            {take}
+            <a href={s.row_url + "?view=1"}>View read-only</a>
+          </>
         )}
-        <a
-          className={own ? "button secondary" : "button"}
-          href={url + "&skip_page_id=" + s.page.id + "&skip_line=" + s.line_number}
-        >
-          Go to next row
-        </a>
-        {!own && <a href={s.row_url + "?view=1"}>View read-only</a>}
       </div>
     </section>
   );
@@ -57,52 +91,114 @@ function Reserved({ screen: s, claim, left }: { screen: Busy; claim: ClaimButton
 
 export default function Review(initial: Screen) {
   const [s, setScreen] = useState(initial),
-    [pending, setPending] = useState(false),
-    [error, setError] = useState("");
+    [saving, setSaving] = useState<Saving>("idle"),
+    [error, setError] = useState(""),
+    [saved, setSaved] = useState<{ page: number; line: number }>();
   const { csrf, user } = useSession();
   const { data, status } = useStream(
-    "/batches/" + s.batch.id + "/stream?since=" + encodeURIComponent(s.since),
+    "/batches/" + s.batch.id + "/stream?since=" + encodeURIComponent(initial.since),
     s.snap,
   );
-  const auto = useRef<HTMLFormElement>(null);
-  const started = useRef(false);
-  const page = "page" in s ? s.page.id : s.mode === "view" ? s.page_id : null;
-  const nearby = (r: Activity) =>
-    r.by !== user.email && r.page_id === page && (s.mode !== "form" || r.line !== s.line_number);
-  const saved = data.recent_saves.find(nearby);
-  const activity = [
-    saved && saved.by + " just saved line " + saved.line,
-    ...data.reserved.filter(nearby).map((r) => r.by + " is on line " + r.line),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  async function submit(form: HTMLFormElement) {
-    if (pending) return;
-    const body = new FormData(form);
+  const unsaved = useRef(false);
+  const onEdits = useCallback((edits: boolean) => {
+    unsaved.current = edits;
+  }, []);
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (unsaved.current) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
+  /** Post a review form and return the answer, or nothing when signed out. */
+  async function post(url: string, body: FormData) {
+    const response = await fetch(url, {
+      method: "POST",
+      body,
+      headers: { Accept: "application/json", "X-CSRF-Token": csrf },
+    });
+    if (response.status === 401) {
+      unsaved.current = false;
+      location.assign("/login");
+      return;
+    }
+    const result = await response.json();
+    if (!response.ok && !result.mode) throw new Error(result.detail || "Please try again.");
+    return result;
+  }
+  function show(screen: Screen) {
+    unsaved.current = false;
+    setScreen(screen);
+    if (screen.mode === "form") history.replaceState(history.state, "", screen.row_url);
+  }
+  const why = (err: unknown) =>
+    err instanceof Error && !(err instanceof TypeError)
+      ? err.message
+      : "Check your connection and try again.";
+
+  async function claimRow(fields: Fields) {
+    if (saving !== "idle") return;
+    if (unsaved.current && !confirm("This row has changes you haven’t saved. Leave it anyway?"))
+      return;
+    const body = new FormData();
+    for (const [name, value] of Object.entries({
+      batch_id: s.batch.id,
+      tab_id: tab.current,
+      ...fields,
+    }))
+      body.set(name, String(value));
     setError("");
-    setPending(true);
+    setSaving("opening");
     try {
-      const response = await fetch("/review/claim", {
-        method: "POST",
-        body,
-        headers: { Accept: "application/json", "X-CSRF-Token": csrf },
-      });
-      if (response.status === 401) {
-        location.assign("/login");
-        return;
-      }
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.detail || "Please try again.");
-      setScreen(result);
-      if (result.mode === "form") history.replaceState(history.state, "", result.row_url);
-      window.scrollTo(0, 0);
+      const result = await post("/review/claim", body);
+      if (result) show(result);
     } catch (err) {
-      setError("Could not open a row. " + (err instanceof Error ? err.message : "Try again."));
+      setError("Could not open a row. " + why(err));
     } finally {
-      setPending(false);
+      setSaving("idle");
     }
   }
+  const onward: Fields =
+    s.mode === "form" ? { exclude_page_id: s.page.id, exclude_line: s.line_number } : {};
+  async function save(form: FormData, action: string) {
+    if (s.mode !== "form") return;
+    setError("");
+    setSaving("saving");
+    let stage = "Not saved. ";
+    try {
+      const result = await post(action, form);
+      if (!result) return;
+      if (!result.saved) return show(result);
+      stage = "Saved, but the next row did not open. ";
+      setSaved({ page: s.page.id, line: s.line_number });
+      const body = new FormData();
+      for (const [name, value] of Object.entries({
+        batch_id: s.batch.id,
+        tab_id: s.tab_id,
+        ...onward,
+      }))
+        body.set(name, String(value));
+      const next = await post("/review/claim", body);
+      if (next) show(next);
+    } catch (err) {
+      setError(stage + why(err));
+    } finally {
+      setSaving("idle");
+    }
+  }
+
+  const auto = useRef<HTMLFormElement>(null);
+  const started = useRef(false);
+  // A reload is still the same tab, so it keeps the row it had reserved.
+  const tab = useRef(s.tab_id);
   useEffect(() => {
+    try {
+      tab.current = sessionStorage.getItem("review-tab") ?? tab.current;
+      sessionStorage.setItem("review-tab", tab.current);
+    } catch {
+      // Storage is blocked. The reviewer is asked where to continue instead.
+    }
     if (auto.current && !started.current) {
       started.current = true;
       auto.current.requestSubmit();
@@ -115,56 +211,118 @@ export default function Review(initial: Screen) {
       action="/review/claim"
       onSubmit={(e) => {
         e.preventDefault();
-        void submit(e.currentTarget);
+        void claimRow(fields);
       }}
     >
       <Token />
       <Hidden values={{ batch_id: s.batch.id, tab_id: s.tab_id, ...fields }} />
-      <button disabled={pending} className={primary ? "" : "secondary"}>
-        {pending ? "Opening…" : label}
+      <button disabled={saving !== "idle"} className={primary ? "" : "secondary"}>
+        {label}
       </button>
     </form>
   );
+
+  const page = "page" in s ? s.page.id : s.mode === "view" ? s.page_id : null;
+  const others = data.reserved.filter((r) => r.by !== user.email && r.page_id === page);
+  const where = (
+    <div className="where">
+      <a className="back" href={"/batches/" + s.batch.id}>
+        <ArrowLeft />
+        <span>{s.batch.name}</span>
+      </a>
+      {s.mode === "form" && (
+        <>
+          <h1>{"Page " + s.claim.page_number + " · Line " + s.line_number}</h1>
+          <span className="left" title={data.rows_done + " of " + data.rows_total + " rows done"}>
+            <Progress done={data.rows_done} total={data.rows_total} />
+            {data.rows_left} left
+          </span>
+          {saved && saved.page === s.page.id && saved.line !== s.line_number && (
+            <span className="just-saved" key={saved.line} role="status">
+              <Check />
+              {"Line " + saved.line + " saved"}
+              <button
+                type="button"
+                className="plain"
+                onClick={() => void claimRow({ page_id: saved.page, line: saved.line })}
+              >
+                Reopen
+              </button>
+            </span>
+          )}
+        </>
+      )}
+      <Live status={status} />
+    </div>
+  );
+  if (s.mode === "form")
+    return (
+      <>
+        <Title>{"Review line " + s.line_number + " · " + s.batch.name}</Title>
+        <Desk
+          edit={s}
+          others={others}
+          saving={saving}
+          savedLine={saved?.page === s.page.id ? saved.line : undefined}
+          error={error}
+          save={(form, action) => void save(form, action)}
+          open={(line) => void claimRow({ page_id: s.page.id, line })}
+          skip={claim("Skip this row", onward)}
+          onEdits={onEdits}
+        >
+          {where}
+        </Desk>
+      </>
+    );
+  if (s.mode === "view")
+    return (
+      <>
+        <Title>{"Review · " + s.batch.name}</Title>
+        <ReadOnly view={s}>{where}</ReadOnly>
+      </>
+    );
   return (
-    <>
-      <Title>
-        {(s.mode === "form" ? "Review line " + s.line_number : "Review") + " · " + s.batch.name}
-      </Title>
-      <div className="split">
-        <Back batch={s.batch} />
-        <Live status={status} />
-      </div>
+    <div className="wrap">
+      <Title>{"Review · " + s.batch.name}</Title>
+      <div className="bar">{where}</div>
       <Alert>{error}</Alert>
-      <Alert ok>{activity}</Alert>
       {s.mode === "shell" && (
-        <section className="panel busy">
+        <section className="blank">
+          <Plate scene="start" />
           <h1>{s.heading}</h1>
-          <p>{data.rows_left} rows left. Opening a row reserves it for this tab.</p>
+          <p>
+            {data.rows_left} rows left. The row you open is reserved for you while you work on it.
+          </p>
           {claim("Start reviewing", s.claim_fields, true)}
         </section>
       )}
       {s.mode === "empty" && (
-        <section className="panel busy">
-          <h1>Review queue is clear</h1>
+        <section className="blank">
+          <Plate scene={data.rows_left ? "held" : "done"} />
+          <h1>{data.rows_left ? "One row is still open" : "Review queue is clear"}</h1>
           <p>
-            All queued fields have been resolved or accepted under the calibrated policy. You can reopen
-            finished rows from the batch.
+            {data.rows_left
+              ? "Everything else is checked. The row you just left still needs an answer before a release."
+              : "Every row has been checked. The next step is to check for missing lines and release the page."}
           </p>
-          <a className="button" href={"/batches/" + s.batch.id}>
-            Return to {s.batch.name}
-          </a>
+          <div className="line">
+            {data.rows_left ? (
+              <a className="button" href={"/review/rows/next?batch_id=" + s.batch.id}>
+                Go back to it
+              </a>
+            ) : (
+              <a className="button" href={"/batches/" + s.batch.id + "/coverage"}>
+                Check rows &amp; release
+              </a>
+            )}
+            <a href={"/batches/" + s.batch.id}>Back to {s.batch.name}</a>
+          </div>
         </section>
-      )}
-      {s.mode === "view" && <ReadOnly view={s} />}
-      {s.mode === "form" && (
-        <Editor key={s.claim.submission_id} edit={s} left={data.rows_left}>
-          {claim("Skip this row", { exclude_page_id: s.page.id, exclude_line: s.line_number })}
-        </Editor>
       )}
       {s.mode === "busy" && !("submission" in s) && (
         <Reserved screen={s} claim={claim} left={data.rows_left} />
       )}
       {"submission" in s && <Refused screen={s} />}
-    </>
+    </div>
   );
 }

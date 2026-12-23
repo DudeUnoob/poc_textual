@@ -1,6 +1,15 @@
 import { Hidden, Token } from "./ui";
+import { Plate } from "./plate";
+import { said, when } from "../lib/cells";
 import type { Refusal } from "../lib/review";
 
+const marks: Record<string, string> = {
+  blank: "blank on the scan",
+  unreadable: "can’t read it",
+  deferred: "come back later",
+};
+
+/** A save that was turned away. What was typed is always on screen. */
 export function Refused({ screen: s }: { screen: Refusal }) {
   const { submission, fields, tab_id, action, row_url } = s;
   const conflict = s.mode === "conflict",
@@ -12,11 +21,26 @@ export function Refused({ screen: s }: { screen: Refusal }) {
     submission_id: submission.submission_id,
     rationale: submission.rationale,
   };
+  const added = submission.added?.map((a) => (
+    <Hidden
+      key={a.column}
+      values={{ added_field: a.column, added_resolution: a.resolution, added_value: a.value }}
+    />
+  ));
+  const listed = [
+    ...fields,
+    ...(submission.added ?? []).map((a) => ({
+      candidate_id: 0,
+      field_name: a.column,
+      resolution: a.resolution,
+      value: a.value ?? "",
+    })),
+  ].sort((a, b) => s.order.indexOf(a.field_name) - s.order.indexOf(b.field_name));
+  const typed = (f: { resolution: string; value: string }) =>
+    f.resolution === "value" ? said(f.value) : marks[f.resolution];
   return (
-    <section className="panel busy">
-      <div className="kicker">
-        Page {s.page.page_number} · Line {s.line_number} · Not saved
-      </div>
+    <section className="refused">
+      <Plate scene={conflict || moved ? "lost" : "held"} />
       <h1>
         {conflict
           ? "This row changed after you opened it."
@@ -25,52 +49,44 @@ export function Refused({ screen: s }: { screen: Refusal }) {
             : s.result.holder_email + " is reviewing this row."}
       </h1>
       <p>
+        Page {s.page.page_number}, line {s.line_number} is not saved yet.{" "}
         {conflict
-          ? "Compare both readings before you choose. Nothing has been overwritten."
+          ? "Compare the two versions and pick one. Nothing has been overwritten."
           : moved
-            ? "Your values are listed below so you can enter them on the new run."
-            : "Your values are still here. Retry when the other reviewer finishes or the reservation expires."}
+            ? "Your values are below, so you can enter them on the new run."
+            : "Your values are still here. Try again when they finish, or in about two minutes."}
       </p>
-      {submission.rationale && <p>Decision note · {submission.rationale}</p>}
+      {submission.rationale && <p>Your note: {submission.rationale}</p>}
       {(conflict || moved) && (
         <div className="scroll">
           <table>
             <thead>
               <tr>
-                <th>Field</th>
-                <th>Your value</th>
-                {conflict && (
-                  <>
-                    <th>Their value</th>
-                    <th>Saved by</th>
-                  </>
-                )}
+                <th>Column</th>
+                <th>Yours</th>
+                {conflict && <th>Theirs</th>}
               </tr>
             </thead>
             <tbody>
-              {fields.map((f) => {
+              {listed.map((f) => {
                 const other = conflict ? s.conflicts[f.candidate_id] : undefined;
+                const theirs = other
+                  ? (marks[other.theirs_action] ?? said(other.theirs_value))
+                  : f.candidate_id
+                    ? typed(f)
+                    : "not filled in";
+                const differs = conflict && theirs !== typed(f);
                 return (
-                  <tr key={f.candidate_id} className={other ? "different" : ""}>
-                    <td>{f.field_name}</td>
-                    <td>{f.resolution === "value" ? f.value || "(blank)" : f.resolution}</td>
+                  <tr key={f.field_name} className={differs ? "different" : ""}>
+                    <th scope="row">{f.field_name}</th>
+                    <td className="value">{typed(f)}</td>
                     {conflict && (
-                      <>
-                        <td>
-                          {other
-                            ? ["unreadable", "deferred"].includes(other.theirs_action)
-                              ? other.theirs_action
-                              : (other.theirs_value ?? "—")
-                            : "Unchanged"}
-                        </td>
-                        <td>
-                          {other?.theirs_by &&
-                            other.theirs_by +
-                              " · " +
-                              other.theirs_at.slice(0, 16).replace("T", " ") +
-                              " UTC"}
-                        </td>
-                      </>
+                      <td className="value">
+                        {differs ? theirs : <em>same</em>}
+                        {differs && other?.theirs_by && (
+                          <small>{other.theirs_by + " · " + when(other.theirs_at)}</small>
+                        )}
+                      </td>
                     )}
                   </tr>
                 );
@@ -80,11 +96,12 @@ export function Refused({ screen: s }: { screen: Refusal }) {
         </div>
       )}
       {conflict ? (
-        <div className="two">
+        <div className="line">
           {["keep_mine", "keep_theirs"].map((choice) => (
             <form key={choice} method="post" action={action} data-review-form="">
               <Token />
               <Hidden values={{ ...info, conflict_choice: choice }} />
+              {added}
               {fields.map((f) => {
                 const id = f.candidate_id;
                 return (
@@ -100,18 +117,13 @@ export function Refused({ screen: s }: { screen: Refusal }) {
                 );
               })}
               {choice === "keep_mine" ? (
-                <>
-                  <button>Keep mine</button>
-                  <p>Save my values and keep both versions in history.</p>
-                </>
+                <button>Keep mine</button>
               ) : (
-                <>
-                  <button className="secondary">Keep theirs</button>
-                  <p>Discard my changes to this row.</p>
-                </>
+                <button className="secondary">Keep theirs</button>
               )}
             </form>
           ))}
+          <small>Both versions stay in the history either way.</small>
         </div>
       ) : moved ? (
         <div className="line">
@@ -121,9 +133,10 @@ export function Refused({ screen: s }: { screen: Refusal }) {
           <a href={"/batches/" + s.batch.id}>Back to {s.batch.name}</a>
         </div>
       ) : (
-        <form method="post" action={action}>
+        <form method="post" action={action} className="stack">
           <Token />
           <Hidden values={info} />
+          {added}
           <div className="grid">
             {fields.map((f) => {
               const id = f.candidate_id;
@@ -137,14 +150,14 @@ export function Refused({ screen: s }: { screen: Refusal }) {
                     }}
                   />
                   {f.field_name}
-                  {f.resolution !== "value" && " · " + f.resolution}
+                  {f.resolution !== "value" && " · " + marks[f.resolution]}
                   <input name={"value_" + id} defaultValue={f.value} autoComplete="off" />
                 </label>
               );
             })}
           </div>
           <div className="line">
-            <button>Retry save</button>
+            <button>Retry</button>
             <a
               className="button secondary"
               href={next + "&skip_page_id=" + s.page.id + "&skip_line=" + s.line_number}

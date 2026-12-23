@@ -132,7 +132,7 @@ floor, not proof of generalizability. No automation policy is validated here.
 
 To compare against Transcription Pearl 1.0 beta (Humphries & Leddy 2024,
 CC BY-NC 4.0), add `pearl:@catalog/model` entries to the plan's `models`
-next to the structured-pipeline models, e.g. `pearl:@your_anthropic_catalog/claude-opus-5-5`.
+next to the structured-pipeline models, e.g. `pearl:@your_anthropic_catalog/claude-opus-5-6`.
 `src/pearl_extract.py` runs Pearl's default HTR prompt and default correction
 prompt verbatim on the same scan bytes, then a text-only step (no image) copies
 the corrected transcript into the scored fields. Pearl reports no confidence;

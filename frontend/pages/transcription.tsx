@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, Download, ScanLine } from "lucide-react";
-import { Alert, Title, useSession } from "../components/ui";
-import styles from "../styles/transcription.module.css";
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, Ellipsis, ScanLine } from "lucide-react";
+import { Alert, Menu, Progress, Title, useSession } from "../components/ui";
+import { Plate } from "../components/plate";
+import { modelName } from "../lib/cells";
+import { send } from "../lib/send";
 export { getServerSideProps } from "../lib/server";
 
 type Reading = { text: string; status: "blank" | "clear" | "uncertain" | "illegible" };
@@ -38,23 +40,33 @@ type Props = {
   columns: Column[];
   templateVersion: number | null;
 };
-const modelName = (s: string) => s.split("/").pop();
-const literal = (s: string | null) => (s === null ? "Illegible" : s === "" ? "Blank" : s);
-const display = (r: Reading | null) =>
-  !r ? "Unavailable" : r.status === "illegible" ? "Illegible" : literal(r.text);
+type Filter = "flagged" | "pending" | "reviewed" | "all";
+const inFilter: Record<Filter, (c: Cell) => boolean> = {
+  flagged: (c) => !!c.reason && !c.decision,
+  pending: (c) => !c.decision,
+  reviewed: (c) => !!c.decision,
+  all: () => true,
+};
 
+const written = (s: string | null) => (s === null ? "Can’t read" : s === "" ? "Blank" : s);
+const shown = (r: Reading | null) =>
+  !r ? "No reading" : r.status === "illegible" ? "Can’t read" : written(r.text);
+
+/** The cell with a little of the page around it, so a stroke that crosses the rule is not cut off. */
 function Crop({ src, row, col }: { src: string; row: Row; col: Column }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [img, setImg] = useState<HTMLImageElement>();
   const [error, setError] = useState(false);
   useEffect(() => {
+    let live = true;
     const image = new Image();
-    image.onload = () => setImg(image);
-    image.onerror = () => setError(true);
     image.src = src;
+    image.decode().then(
+      () => live && setImg(image),
+      () => live && setError(true),
+    );
     return () => {
-      image.onload = null;
-      image.onerror = null;
+      live = false;
     };
   }, [src]);
   useEffect(() => {
@@ -62,24 +74,108 @@ function Crop({ src, row, col }: { src: string; row: Row; col: Column }) {
     if (!img || !canvas) return;
     const w = img.naturalWidth,
       h = img.naturalHeight;
-    const x = Math.floor(col.left * w),
-      y = Math.floor(row.top * h);
-    const cw = Math.ceil(col.right * w) - x,
-      ch = Math.ceil(row.bottom * h) - y;
-    const scale = Math.min(5, 1400 / cw, 390 / ch);
-    canvas.width = Math.max(1, Math.round(cw * scale));
-    canvas.height = Math.max(1, Math.round(ch * scale));
-    canvas.getContext("2d")?.drawImage(img, x, y, cw, ch, 0, 0, canvas.width, canvas.height);
+    const width = (col.right - col.left) * w,
+      height = (row.bottom - row.top) * h;
+    const padX = Math.max(width * 0.12, 10),
+      padY = height * 0.45;
+    const scale = Math.min(5, 1500 / (width + 2 * padX), 420 / (height + 2 * padY));
+    canvas.width = Math.round((width + 2 * padX) * scale);
+    canvas.height = Math.round((height + 2 * padY) * scale);
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(
+      img,
+      col.left * w - padX,
+      row.top * h - padY,
+      width + 2 * padX,
+      height + 2 * padY,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    );
+    ctx.fillStyle = "#f4f4f1b3";
+    const [x, y, cw, ch] = [padX, padY, width, height].map((n) => n * scale);
+    ctx.beginPath();
+    ctx.rect(0, 0, canvas.width, canvas.height);
+    ctx.rect(x, y, cw, ch);
+    ctx.fill("evenodd");
+    ctx.strokeStyle = "#ffd43b";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x, y, cw, ch);
   }, [img, row, col]);
   return (
-    <div className={styles.crop}>
-      {error
-        ? "Scan unavailable. Check the original before reviewing."
-        : !img
-          ? "Loading original…"
-          : null}
+    <div className="cell-photo" aria-busy={!img && !error}>
+      {error && <p>The scan did not load. Open the original before you decide.</p>}
       <canvas hidden={!img} ref={ref} aria-label="Original cell crop" />
     </div>
+  );
+}
+
+function Launch({
+  p,
+  run,
+  ready,
+  busy,
+  start,
+}: {
+  p: Props;
+  run: Run | null;
+  ready: boolean;
+  busy: boolean;
+  start: () => void;
+}) {
+  const running = run?.status === "running";
+  const left = 2 * p.panels - (run?.done.reduce((a, b) => a + b, 0) ?? 0);
+  return (
+    <section className="launch">
+      <img src={p.image} alt="Saved form preview" />
+      <div>
+        <h1>
+          {running
+            ? "Reading the cells"
+            : run
+              ? "The reading stopped early"
+              : "Read every cell twice"}
+        </h1>
+        <p>
+          Two models read the same {p.rows.length * p.columns.length} cells without seeing each
+          other’s answers or yours. You check the cells where they differ.
+        </p>
+        <ul>
+          {p.models.map((m, i) => (
+            <li key={m}>
+              <strong>{modelName(m)}</strong>
+              {run && (
+                <>
+                  <small>
+                    {run.done[i]} of {p.panels} sections read
+                  </small>
+                  <Progress done={run.done[i]} total={p.panels} />
+                </>
+              )}
+              {run?.errors[i] && <Alert>{run.errors[i]}</Alert>}
+            </li>
+          ))}
+        </ul>
+        <Alert>{run?.errors.run}</Alert>
+        {running ? (
+          <p aria-live="polite">You can leave this page. The reading carries on.</p>
+        ) : (
+          <>
+            <div>
+              <button disabled={!ready || busy || (!run && p.latest !== p.version)} onClick={start}>
+                <ScanLine />
+                {busy ? "Starting…" : run ? "Read the rest" : "Send to both models"}
+              </button>
+            </div>
+            <p className="muted">
+              This sends pictures of the cells to both providers and can cost money. It takes {left}{" "}
+              requests if none need a second try.
+            </p>
+          </>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -88,394 +184,328 @@ export default function Transcription(p: Props) {
   const base = "/transcriptions/" + p.sourceId + "/" + p.version;
   const [run, setRun] = useState(p.run);
   const [cells, setCells] = useState<Cell[]>([]);
+  const [ready, setReady] = useState(false);
+  const [filter, setFilter] = useState<Filter>("flagged");
+  const [selected, setSelected] = useState("");
+  const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [selected, setSelected] = useState("");
-  const [filter, setFilter] = useState("flagged");
-  const [text, setText] = useState("");
-  const [notice, setNotice] = useState("");
-  const [ready, setReady] = useState(false);
-  const total = p.rows.length * p.columns.length;
+  const [saved, setSaved] = useState("");
   const running = run?.status === "running",
     complete = run?.status === "complete";
-  const flagged = cells.filter((c) => c.reason && !c.decision);
-  const reviewed = cells.filter((c) => c.decision);
-  const list =
-    filter === "flagged"
-      ? flagged
-      : filter === "reviewed"
-        ? reviewed
-        : filter === "pending"
-          ? cells.filter((c) => !c.decision)
-          : cells;
+
+  const tally = (f: Filter) => cells.filter(inFilter[f]).length;
+  const list = cells.filter(inFilter[filter]);
   const at = Math.max(
     0,
     list.findIndex((c) => c.key === selected),
   );
-  const cell = list[at];
-  const row = cell && p.rows[cell.row],
-    col = cell && p.columns[cell.column];
-  const label = (c: Cell) =>
+  const cell: Cell | undefined = list[at];
+  const place = (c: Cell) =>
     "Row " +
-    (p.rows[c.row].label || String(c.row + 1)) +
-    " · " +
-    (p.columns[c.column].field || p.columns[c.column].label || "Column " + (c.column + 1));
-  const fits = run ? run.done.reduce((a, b) => a + b, 0) : 0;
-  async function post(path: string, body: object) {
-    const response = await fetch(base + path, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRF-Token": csrf,
-        Accept: "application/json",
-      },
-      body: JSON.stringify(body),
-    });
-    const result = await response.json().catch(() => null);
-    if (!response.ok || !result)
-      throw Error(
-        typeof result?.detail === "string"
-          ? result.detail
-          : "Could not save. Check your sign-in and reload.",
-      );
-    return result;
-  }
+    (p.rows[c.row].label || c.row + 1) +
+    ", " +
+    (p.columns[c.column].field || p.columns[c.column].label || "column " + (c.column + 1));
+
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const res = await fetch(base + "/status", { cache: "no-store" });
-        if (!res.ok) throw Error();
-        const state: { run: Run | null; cells?: Cell[] } = await res.json();
+        const response = await fetch(base + "/status", { cache: "no-store" });
+        if (!response.ok) throw Error();
+        const state: { run: Run | null; cells?: Cell[] } = await response.json();
         if (!active) return;
         setRun(state.run);
         setReady(true);
         setError("");
         if (state.cells) {
           setCells(state.cells);
-          setFilter(state.cells.some((c) => c.reason && !c.decision) ? "flagged" : "all");
+          setFilter(state.cells.some(inFilter.flagged) ? "flagged" : "all");
         }
         if (state.run?.status === "running") timer = setTimeout(refresh, 1800);
       } catch {
-        if (active) {
-          setError("Could not check progress. Refresh this page to reconnect.");
-        }
+        if (active) setError("Lost touch with the reader. Reload this page to reconnect.");
       }
     }
-    refresh();
+    void refresh();
     return () => {
       active = false;
       clearTimeout(timer);
     };
   }, [base, running]);
+
   async function start() {
     setBusy(true);
     setError("");
     try {
-      const r = await post("/start", { models: p.models, resume: run?.status === "failed" });
-      if (r.status !== "running") location.reload();
-      else {
-        setRun(r);
-        setCells([]);
-      }
+      const next = await send<Run>(base + "/start", csrf, {
+        models: p.models,
+        resume: run?.status === "failed",
+      });
+      if (next.status !== "running") location.reload();
+      setRun(next);
+      setCells([]);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
-  function navigate(key: string) {
-    if (text && !window.confirm("Discard the unsaved correction?")) return false;
+  function go(key: string) {
+    if (text && !window.confirm("Leave this cell without saving what you typed?")) return false;
     setSelected(key);
     setText("");
-    setNotice("");
+    setSaved("");
     return true;
   }
   async function decide(choice: string) {
-    if (!cell || busy) return;
-    if (
-      text &&
-      choice !== "custom" &&
-      !window.confirm("Use this reading instead of your unsaved correction?")
-    )
-      return;
+    if (!cell || busy || !complete) return;
     setError("");
     setBusy(true);
     try {
-      const decision = await post("/review", {
+      const decision = await send<Decision>(base + "/review", csrf, {
         cell: cell.key,
         version: cell.decision?.version ?? 0,
         choice,
         value: choice === "custom" ? text : null,
       });
-      const next = list[at + 1] ?? (filter === "flagged" || filter === "pending" ? list[0] : cell);
+      const leaves = filter === "flagged" || filter === "pending";
+      const next = list[at + 1] ?? (leaves ? list[0] : cell);
       setCells(cells.map((c) => (c.key === cell.key ? { ...c, decision } : c)));
       setSelected(next.key);
       setText("");
-      setNotice("Saved " + label(cell) + " · " + literal(decision.value));
+      setSaved(place(cell) + " saved as " + written(decision.value));
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
+
+  // 1 and 2 take a reading from anywhere on the page except a text box.
+  const keys = useRef(decide);
+  keys.current = decide;
+  const readings = [cell?.primary, cell?.second];
+  const has = useRef(readings);
+  has.current = readings;
+  useEffect(() => {
+    function press(e: KeyboardEvent) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select")) return;
+      const i = ["1", "2"].indexOf(e.key);
+      if (i >= 0 && has.current[i]) void keys.current(i ? "second" : "primary");
+    }
+    addEventListener("keydown", press);
+    return () => removeEventListener("keydown", press);
+  }, []);
+
   return (
-    <div className={styles.page}>
-      <Title>Handwritten cell transcription</Title>
-      <div className="split">
-        <a className="back" href={p.back}>
-          <ArrowLeft /> Layout editor
-        </a>
-        <a href={p.image} target="_blank" rel="noreferrer">
-          Open original scan
-        </a>
-      </div>
-      <div className="split heading">
-        <div>
-          <div className="kicker">
-            Page v{p.version} {p.templateVersion && " · Template v" + p.templateVersion} · {p.name}
-          </div>
-          <h1>
-            {!run
-              ? "Transcribe handwritten cells"
-              : complete
-                ? "Review cell readings"
-                : "Cell transcription"}
-          </h1>
-          <p>
-            {p.rows.length} rows · {p.columns.length} columns · {total} cells including unmapped
-            fields
-          </p>
+    <div className="reader">
+      <Title>{"Cells of " + p.name}</Title>
+      <header className="bar">
+        <div className="where">
+          <a className="back" href={p.back}>
+            <ArrowLeft />
+            <span>Layout editor</span>
+          </a>
+          <strong>{p.name}</strong>
+          {saved ? (
+            <span className="just-saved" role="status" key={saved}>
+              <Check /> {saved}
+            </span>
+          ) : (
+            cells.length > 0 && <span className="left">{tally("flagged")} flagged for review</span>
+          )}
         </div>
-        {run && !running && (
-          <div className="line">
+        <div className="scan-tools">
+          {run && !running && (
             <a className="button secondary" href={base + "/csv"}>
-              <Download /> Draft CSV
+              Download CSV
             </a>
-            <a href={base + "/export"}>Audit JSON</a>
-          </div>
-        )}
-      </div>
-      <Alert>{error}</Alert>
-      {p.batchId && <p>For census releases, <a href={"/batches/" + p.batchId + "/coverage"}>compare saved corrections</a> on runs using this exact layout revision. Other revisions remain separate.</p>}
-      {p.latest !== p.version && (
-        <Alert>
-          This page now has a newer layout. These readings stay with revision {p.version}.
-        </Alert>
-      )}
-      {!complete && (
-        <section className={"panel " + styles.launch}>
-          <img src={p.image} alt="Saved form preview" />
-          <div>
-            <h2>
-              {running
-                ? "Reading cells independently"
-                : run
-                  ? "Reading interrupted"
-                  : "Two independent readings"}
-            </h2>
-            <p>
-              Each model sees the same numbered cell crops and column labels. Manual entries and the
-              other model’s answers stay out of the request.
-            </p>
-            {p.models.map((m, i) => (
-              <div key={i} className={styles.model}>
-                <div className="split">
-                  <strong>{modelName(m)}</strong>
-                  <small>{i ? "Independent check" : "Primary"}</small>
-                </div>
-                {run && (
-                  <>
-                    <progress value={run.done[i]} max={p.panels} />
-                    <small>
-                      {run.done[i]} of {p.panels} panels saved
-                    </small>
-                  </>
-                )}
-                {run?.errors[i] && <Alert>{run.errors[i]}</Alert>}
-              </div>
-            ))}
-            <Alert>{run?.errors.run}</Alert>
-            {running ? (
-              <p aria-live="polite">You can leave this page and return to see progress.</p>
-            ) : (
-              <>
-                <p>
-                  Starting sends crops and headings through Portkey to both hosted models. Provider
-                  charges may apply. {2 * p.panels - fits} requests planned before retries.
-                </p>
-                <button
-                  disabled={!ready || busy || (!run && p.latest !== p.version)}
-                  onClick={start}
-                >
-                  <ScanLine />
-                  {busy ? "Starting…" : run ? "Retry unfinished panels" : "Send to both models"}
-                </button>
-              </>
+          )}
+          <Menu className="more" label="More" summary={<Ellipsis />}>
+            <a href={p.image} target="_blank" rel="noreferrer">
+              Open the whole scan
+            </a>
+            {run && !running && <a href={base + "/export"}>Every reading and decision (JSON)</a>}
+            {p.batchId && (
+              <a href={"/batches/" + p.batchId + "/coverage"}>Compare with the batch</a>
             )}
-          </div>
-        </section>
+          </Menu>
+        </div>
+      </header>
+      {(error || p.latest !== p.version) && (
+        <div className="gridder-notes">
+          <Alert>{error}</Alert>
+          {p.latest !== p.version && (
+            <Alert>
+              This page has a newer layout. These readings belong to layout v{p.version}.
+            </Alert>
+          )}
+        </div>
       )}
+      {!complete && <Launch p={p} run={run} ready={ready} busy={busy} start={start} />}
       {run && !running && cells.length > 0 && (
-        <>
-          <div className={styles.stats}>
-            <strong>{flagged.length} flagged for review</strong>
-            <span>{cells.filter((c) => c.reason === "Disagreement").length} disagreements</span>
-            <span>{reviewed.length} reviewed</span>
-            <small>Agreements remain drafts until reviewed.</small>
-          </div>
-          <div className={styles.grid}>
-            <div className={"panel " + styles.queue}>
-              <label>
-                Review queue
-                <select
-                  disabled={busy}
-                  value={filter}
-                  onChange={(e) => {
-                    if (navigate("")) setFilter(e.target.value);
-                  }}
-                >
-                  <option value="flagged">Flagged ({flagged.length})</option>
-                  <option value="pending">Unreviewed ({total - reviewed.length})</option>
-                  <option value="all">All cells ({total})</option>
-                  <option value="reviewed">Reviewed ({reviewed.length})</option>
-                </select>
-              </label>
-              <div className={styles.list}>
-                {list.map((c, i) => (
+        <div className="reader-body">
+          <nav className="reader-list" aria-label="Cells">
+            <label>
+              Show
+              <select
+                value={filter}
+                disabled={busy}
+                onChange={(e) => {
+                  if (go("")) setFilter(e.target.value as Filter);
+                }}
+              >
+                <option value="flagged">Flagged ({tally("flagged")})</option>
+                <option value="pending">Not reviewed ({tally("pending")})</option>
+                <option value="reviewed">Reviewed ({tally("reviewed")})</option>
+                <option value="all">All cells ({cells.length})</option>
+              </select>
+            </label>
+            <ol>
+              {list.map((c, i) => (
+                <li key={c.key}>
                   <button
                     className="plain"
-                    key={c.key}
                     aria-pressed={at === i}
                     disabled={busy}
-                    onClick={() => navigate(c.key)}
+                    onClick={() => go(c.key)}
                   >
-                    <span>{label(c)}</span>
-                    <small>{c.decision ? "Reviewed" : c.reason || "Agreement"}</small>
+                    <span>{place(c)}</span>
+                    <small>{c.decision ? "Reviewed" : (c.reason ?? "Models agree")}</small>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </nav>
+          {cell ? (
+            <section className="reader-cell">
+              <div className="split">
+                <div>
+                  <h1>{place(cell)}</h1>
+                  <p className="muted">{cell.reason ?? "The models agree."}</p>
+                </div>
+                <div className="line">
+                  <small>
+                    {at + 1} of {list.length}
+                  </small>
+                  <div className="cluster">
+                    <button
+                      className="plain"
+                      aria-label="Previous cell"
+                      disabled={busy || !at}
+                      onClick={() => go(list[at - 1].key)}
+                    >
+                      <ChevronLeft />
+                    </button>
+                    <button
+                      className="plain"
+                      aria-label="Next cell"
+                      disabled={busy || at === list.length - 1}
+                      onClick={() => go(list[at + 1].key)}
+                    >
+                      <ChevronRight />
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <Crop src={p.image} row={p.rows[cell.row]} col={p.columns[cell.column]} />
+              {cell.decision && (
+                <Alert ok>
+                  Reviewed as <span className="value">{written(cell.decision.value)}</span>
+                </Alert>
+              )}
+              <div className="choices">
+                {readings.map((r, i) => (
+                  <button
+                    key={i}
+                    className="secondary choice"
+                    disabled={busy || !complete || !r}
+                    onClick={() => decide(i ? "second" : "primary")}
+                  >
+                    <kbd>{i + 1}</kbd>
+                    <span>
+                      <span className="value">{shown(r ?? null)}</span>
+                      <small>
+                        {modelName(p.models[i])}
+                        {r?.status === "uncertain" && ", not sure"}
+                      </small>
+                    </span>
                   </button>
                 ))}
+                {cell.manual != null && (
+                  <button
+                    className="secondary choice"
+                    disabled={busy || !complete}
+                    onClick={() => decide("manual")}
+                  >
+                    <span>
+                      <span className="value">{written(cell.manual)}</span>
+                      <small>Typed in the layout editor</small>
+                    </span>
+                  </button>
+                )}
               </div>
-            </div>
-            <section className={"panel " + styles.main}>
-              <div role="status" className={styles.notice}>
-                {notice}
-              </div>
-              {cell ? (
-                <>
-                  <div className="split">
-                    <h2>{label(cell)}</h2>
-                    <div className="line">
-                      <button
-                        className="secondary"
-                        aria-label="Previous cell"
-                        disabled={busy || at === 0}
-                        onClick={() => navigate(list[at - 1].key)}
-                      >
-                        <ChevronLeft />
-                      </button>
-                      <small>
-                        {at + 1} / {list.length}
-                      </small>
-                      <button
-                        className="secondary"
-                        aria-label="Next cell"
-                        disabled={busy || at === list.length - 1}
-                        onClick={() => navigate(list[at + 1].key)}
-                      >
-                        <ChevronRight />
-                      </button>
-                    </div>
-                  </div>
-                  <p>
-                    Column {cell.column + 1} · {col.label || "No observed heading"} ·{" "}
-                    <strong>{cell.reason || "Agreement"}</strong>
-                  </p>
-                  <Crop src={p.image} row={row} col={col} />
-                  <div className={styles.readings}>
-                    {[cell.primary, cell.second].map((r, i) => (
-                      <div className={styles.reading} key={i}>
-                        <small>
-                          {modelName(p.models[i])} · {r?.status ?? "missing"}
-                        </small>
-                        <strong>{display(r)}</strong>
-                        <button
-                          className={i ? "secondary" : ""}
-                          disabled={busy || !complete || !r}
-                          onClick={() => decide(i ? "second" : "primary")}
-                        >
-                          Use {i ? "second" : "primary"} reading
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                  {cell.manual != null && (
-                    <div className="split">
-                      <span>Saved manual text · {literal(cell.manual)}</span>
-                      <button
-                        className="secondary"
-                        disabled={busy || !complete}
-                        onClick={() => decide("manual")}
-                      >
-                        Keep manual text
-                      </button>
-                    </div>
-                  )}
-                  {cell.decision && (
-                    <Alert ok>
-                      Reviewed · {literal(cell.decision.value)} · revision {cell.decision.version}
-                    </Alert>
-                  )}
-                  {complete ? (
-                    <>
-                      <label>
-                        Corrected text
-                        <textarea
-                          value={text}
-                          disabled={busy}
-                          maxLength={4000}
-                          rows={2}
-                          onChange={(e) => setText(e.target.value)}
-                        />
-                      </label>
-                      <div className="line">
-                        <button disabled={busy || !text.trim()} onClick={() => decide("custom")}>
-                          <Check /> Save correction
-                        </button>
-                        <button
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() => decide("blank")}
-                        >
-                          Mark blank
-                        </button>
-                        <button
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() => decide("illegible")}
-                        >
-                          Illegible
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <p>Retry unfinished panels to enable review.</p>
-                  )}
-                </>
+              {complete ? (
+                <form
+                  className="own"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (text.trim()) void decide("custom");
+                  }}
+                >
+                  <label>
+                    Neither is right
+                    <input
+                      className="value"
+                      value={text}
+                      disabled={busy}
+                      maxLength={4000}
+                      placeholder="Type what the scan shows"
+                      onChange={(e) => setText(e.target.value)}
+                    />
+                  </label>
+                  <button disabled={busy || !text.trim()}>Save correction</button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => decide("blank")}
+                  >
+                    Blank on the scan
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => decide("illegible")}
+                  >
+                    Can’t read it
+                  </button>
+                </form>
               ) : (
-                <div>
-                  <h2>No cells left in this queue</h2>
-                  <p>Select All cells to inspect the full transcription.</p>
-                </div>
+                <p>Finish the reading above before you review these cells.</p>
               )}
             </section>
-          </div>
-          <p>
-            Draft CSV uses your decisions first, then existing manual entries, then the primary
-            reading. Review status and flags are included. These decisions stay with this form
-            revision.
-          </p>
-        </>
+          ) : (
+            <section className="blank">
+              <Plate scene="done" />
+              <h1>Nothing left here</h1>
+              <p>
+                {filter === "flagged"
+                  ? "Every flagged cell has an answer. The rest are cells where the two models agree."
+                  : "No cells match. Choose All cells to look through the page."}
+              </p>
+              <div className="line">
+                <button className="secondary" onClick={() => setFilter("all")}>
+                  Show all cells
+                </button>
+              </div>
+            </section>
+          )}
+        </div>
       )}
     </div>
   );

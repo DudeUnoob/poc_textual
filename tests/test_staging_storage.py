@@ -187,7 +187,9 @@ def test_batch_and_standalone_layout_images(staging, monkeypatch):
         s.add(actor)
     req = SimpleNamespace(state=SimpleNamespace(user=actor))
     scan = SimpleNamespace(filename="page_1.png", file=BytesIO(raw))
-    response = web.create_batch(req, "Demo", "Bastrop", "TX", 1950, "demo", None, None, None, None, [scan])
+    response = web.create_batch(req, name="Demo", record_type="U.S. census", census_year="1950", county="Bastrop",
+                                state="TX", enumeration_district="demo", period="", columns="", source_reference=None,
+                                ground_truth_path=None, ground_truth_sheet=None, ground_truth_page=None, files=[scan])
     bid = int(response.headers["location"].split("/")[-1])
     with sessions() as s:
         pid = s.scalar(select(Page.id).where(Page.batch_id == bid))

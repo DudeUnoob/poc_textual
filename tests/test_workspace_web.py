@@ -381,11 +381,11 @@ def test_manifest_unlock_is_admin_only_and_audited(app, clock):
     reviewer, _ = _client(app)
     _claim(reviewer, batch_id, "t")  # the first claim pins the run and locks the manifest
     page = reviewer.get(f"/batches/{batch_id}").text
-    assert "Locked: review has started" in page and "Unlock page manifest" not in page
+    assert "Locked: review has started" in page and "Unlock the pages" not in page
     assert reviewer.post(f"/batches/{batch_id}/pages/{page_id}/manifest", data={"page_number": "2", "kind": "census"}).status_code == 409
     assert reviewer.post(f"/batches/{batch_id}/manifest/unlock").status_code == 403
     admin, _ = _client(app, role="admin")
-    assert "Unlock page manifest" in admin.get(f"/batches/{batch_id}").text
+    assert "Unlock the pages" in admin.get(f"/batches/{batch_id}").text
     assert admin.post(f"/batches/{batch_id}/manifest/unlock", follow_redirects=False).status_code == 303
     assert len(_audit("manifest_unlocked", f"batch:{batch_id}")) == 1
     assert reviewer.post(f"/batches/{batch_id}/pages/{page_id}/manifest", data={"page_number": "2", "kind": "census"},
@@ -418,8 +418,8 @@ def test_manifest_confirm_answers_scripts_with_json_and_forms_with_a_redirect(ap
     as_script = {"Accept": "application/json"}
     confirm = f"/batches/{batch_id}/pages/{page_id}/manifest"
 
-    refusals = {"": "Census pages require a positive physical page number.",
-                "0": "Census pages require a positive physical page number.",
+    refusals = {"": "Every page to read needs a page number.",
+                "0": "Every page to read needs a page number.",
                 "1.5": "Physical page must be a whole number when provided."}
     for value, message in refusals.items():
         response = reviewer.post(confirm, data={"page_number": value, "kind": "census"}, headers=as_script)
@@ -573,7 +573,7 @@ def test_census_import_scope_and_validation(app):
     files = [("files", ("sheet_01.jpg", body.getvalue(), "image/jpeg"))]
     scope = {"name": "Township 1920", "county": "Bastrop", "state": "Texas",
              "census_year": "1920", "enumeration_district": "0018"}
-    for invalid in ({"census_year": "1921"}, {"state": " "}, {"county": "a" * 121}):
+    for invalid in ({"census_year": "192"}, {"state": " "}, {"county": "a" * 121}):
         assert client.post("/batches", data={**scope, **invalid}, files=files).status_code == 400
     result = client.post("/batches", data=scope, files=files)
     assert result.status_code == 200 and "1920" in result.text and "0018" in result.text

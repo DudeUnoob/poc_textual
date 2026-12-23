@@ -21,7 +21,7 @@ def test_model_string_round_trips_pipeline_and_base_model():
     assert pipelines.compose('pearl', '@cat/m') == 'pearl:@cat/m'
     assert pipelines.compose('default', '@cat/m') == '@cat/m'
     assert pipelines.is_catalog_model('pearl:@cat/m') and not pipelines.is_catalog_model('gemini-3.5-flash')
-    assert pipelines.label('pearl:@cat/claude-opus-5-5') == 'Transcription Pearl · claude-opus-5-5'
+    assert pipelines.label('pearl:@cat/claude-opus-5-6') == 'Transcription Pearl · claude-opus-5-6'
     assert pipelines.selection('both') == ['default', 'pearl']
     with pytest.raises(ValueError):
         pipelines.compose('pearl', 'pearl:@cat/m')

@@ -46,9 +46,13 @@ They cannot authorize a different model's predictions. A future model-scoped,
 held-out calibration policy must be implemented before enabling that behavior.
 The legacy Gemini fast-switch route is not exposed by the analyst workflow.
 
-The browser supports decennial population schedules from 1850 through 1950.
-Deploy the web and worker images together with `schemas/columns_by_decade.json`.
-Existing batches already store the year and location. Earlier scans use full-page
+The browser accepts any ruled form. It knows the columns of the decennial population
+schedules from 1850 through 1950, and asks for them on every other record.
+Deploy the web and worker images together with `schemas/columns_by_decade.json` and
+`schemas/column_order.json`. The app reads the second file at startup for the order of
+columns on screen and in exports. `python src/ingest_ground_truth.py` rebuilds both.
+Batches store the kind of record, the year or date, the location and their own columns.
+SQLite adds those columns at startup, and PostgreSQL needs the `0002_record_types` migration. Earlier scans use full-page
 evidence, and 1890 has only core fields with no project benchmark.
 The benchmark CLI supports verified line-keyed
 comparisons across decades; 1860 requires separate household alignment. See

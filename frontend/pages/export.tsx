@@ -1,6 +1,14 @@
-import { FileSpreadsheet, FileJson, Download, CheckCircle2 } from "lucide-react";
+import { ArrowDownToLine } from "lucide-react";
+import { Plate } from "../components/plate";
 import { Title } from "../components/ui";
 export { getServerSideProps } from "../lib/server";
+const files = [
+  ["xlsx", "XLSX", "For Excel, columns in the order of the cleaned workbook"],
+  ["csv", "CSV", "The same table as plain text"],
+  ["json", "JSON", "The same records for scripts"],
+  ["audit", "Audit log", "Who decided what, and when"],
+  ["status", "Cell status by line", "Which cells are reviewed, and which are not"],
+];
 export default function Export({
   file,
   rows,
@@ -15,51 +23,62 @@ export default function Export({
   blockers: string[];
 }) {
   const prefix = status === "legacy" ? "reviewed" : status;
+  const name: Record<string, string> = {
+    audit: "audit.json",
+    status: prefix + "_status.csv",
+  };
   return (
-    <section className="panel narrow">
+    <section className="slim">
       <Title>Download export</Title>
-      <CheckCircle2 size={36} />
+      <Plate scene={status === "approved" ? "done" : "start"} />
       <h1>
-        {status === "approved"
+        {(status === "approved"
           ? "Approved release"
           : status === "draft"
             ? "Draft export"
-            : "Unverified legacy export"}{" "}
-        · v{String(file.version).padStart(3, "0")}
+            : "Unverified legacy export") +
+          " · v" +
+          String(file.version).padStart(3, "0")}
       </h1>
+      <p>
+        {rows + " records. "}
+        {unresolved
+          ? unresolved + " cells have not been reviewed yet."
+          : "Every returned cell has been reviewed."}
+      </p>
       {status !== "approved" && (
         <p className="notice">
-          For checking only. Empty cells may include unfinished work. Check the audit before using
-          these data.
+          For checking only. An empty cell can mean blank on the scan, or not finished.
         </p>
       )}
-      {blockers.map((msg) => (
-        <p key={msg}>{msg}</p>
-      ))}
-      <p>
-        {rows} records · {unresolved} pending fields among returned readings
-      </p>
-      {["xlsx", "csv", "json", "audit"].map((f) => (
-        <a
-          className="download"
-          key={f}
-          href={
-            "/exports/" + file.id + "/" + (f === "audit" ? "audit.json" : prefix + "_records." + f)
-          }
-        >
-          {f === "xlsx" || f === "csv" ? <FileSpreadsheet /> : <FileJson />}
-          {f === "audit" ? "Audit log" : f.toUpperCase()}
-          <Download />
-        </a>
-      ))}
-      {status !== "legacy" && (
-        <a className="download" href={"/exports/" + file.id + "/" + prefix + "_status.csv"}>
-          Cell status by line <Download />
-        </a>
+      <ul className="downloads">
+        {files
+          .filter(([key]) => key !== "status" || status !== "legacy")
+          .map(([key, label, about], i) => (
+            <li key={key}>
+              <a
+                className={i ? "" : "main"}
+                href={"/exports/" + file.id + "/" + (name[key] ?? prefix + "_records." + key)}
+                aria-label={label}
+              >
+                <b>{label}</b>
+                <small>{about}</small>
+                <ArrowDownToLine />
+              </a>
+            </li>
+          ))}
+      </ul>
+      {blockers.length > 0 && (
+        <details className="fold">
+          <summary>What is left before a release</summary>
+          <ul className="events">
+            {blockers.map((msg) => (
+              <li key={msg}>{msg}</li>
+            ))}
+          </ul>
+        </details>
       )}
-      <a className="back" href={"/batches/" + file.batch_id}>
-        Return to batch
-      </a>
+      <a href={"/batches/" + file.batch_id}>Return to batch</a>
     </section>
   );
 }

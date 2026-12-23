@@ -48,7 +48,7 @@ def get_provider_config():
     if provider not in ('portkey', 'gemini'):
         raise ValueError('CENSUS_PROVIDER must be portkey or gemini')
     primary = os.environ.get('PORTKEY_MODEL', '@openai-census/gpt-6.3-astra')
-    comparison = os.environ.get('PORTKEY_COMPARISON_MODEL', '@anthropic-census/claude-opus-5-5')
+    comparison = os.environ.get('PORTKEY_COMPARISON_MODEL', '@anthropic-census/claude-opus-5-6')
     for model in (primary, comparison):
         if not model.startswith('@') or '/' not in model or not all(model[1:].split('/', 1)):
             raise ValueError('Portkey models must use @catalog-slug/model syntax')

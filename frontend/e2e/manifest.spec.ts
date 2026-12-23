@@ -8,7 +8,7 @@ import { test, expect, type Page } from "@playwright/test";
 const batches: Record<string, number> = JSON.parse(process.env.MANIFEST_BATCHES!);
 const batchUrl = (name: string) => "/batches/" + batches[name];
 const label = (n: number) => "Physical page for scan_" + String(n).padStart(2, "0") + ".png";
-const summary = (page: Page) => page.locator("summary", { hasText: "Page manifest" });
+const summary = (page: Page) => page.locator("ol.steps > li").first().locator("summary").first();
 const numberBox = (page: Page, n: number) => page.getByLabel(label(n));
 const row = (page: Page, n: number) => page.locator("tr", { has: numberBox(page, n) });
 const badge = (page: Page, n: number) => row(page, n).locator(".badge");
@@ -67,7 +67,7 @@ test("confirming rows 40 to 66 after rows 1 to 39 finishes the batch in place", 
   await signIn(page);
   await page.goto(batchUrl("deep"));
   await expect(summary(page)).toContainText("39 of 66 confirmed");
-  await expect(page.getByRole("button", { name: "Start extraction" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Start reading" })).toHaveCount(0);
   await page.evaluate((text) => {
     (window as unknown as { firstRow: Element | null }).firstRow = document.querySelector(
       `input[aria-label="${text}"]`,
@@ -84,10 +84,8 @@ test("confirming rows 40 to 66 after rows 1 to 39 finishes the batch in place", 
     expect(Math.abs((await scrollY(page)) - before), "row " + n).toBeLessThanOrEqual(2);
   }
   // The last save makes the batch ready without a page load.
-  await expect(page.getByRole("button", { name: "Start extraction" })).toBeVisible();
-  await expect(page.locator("ol.steps li", { hasText: "Page manifest" })).toContainText(
-    "Confirmed",
-  );
+  await expect(page.getByRole("button", { name: "Start reading" })).toBeVisible();
+  await expect(summary(page).getByLabel("Done")).toBeVisible();
   await expect(numberBox(page, 66)).toBeFocused();
   expect(await summary(page).evaluate((s) => (s.parentElement as HTMLDetailsElement).open)).toBe(
     true,
@@ -111,7 +109,7 @@ test("a refused number shows an inline message, keeps what was typed and leaves 
   const message = row(page, 3).getByRole("alert");
   await focusRow(page, 3);
   await page.keyboard.press("Enter"); // a blank census page is refused by the server
-  await expect(message).toHaveText("Census pages require a positive physical page number.");
+  await expect(message).toHaveText("Every page to read needs a page number.");
   await expect(badge(page, 3)).toHaveText("Needs confirmation");
   await expect(numberBox(page, 3)).toBeFocused();
   for (const value of ["0", "1.5"]) {
@@ -194,12 +192,14 @@ test("an edit made during a save stays unsaved and focus stays where the reviewe
 test("the next pending row is revealed only when it is out of view", async ({ page }) => {
   await signIn(page);
   await page.goto(batchUrl("reveal"));
-  await focusRow(page, 30, "end"); // row 30 sits at the bottom edge, row 31 just below it
-  expect(
-    await numberBox(page, 31).evaluate(
-      (box) => box.getBoundingClientRect().top >= window.innerHeight,
-    ),
-  ).toBe(true);
+  await focusRow(page, 30, "end"); // row 30 sits above the bar at the bottom, row 31 under it
+  const hidden = () =>
+    numberBox(page, 31).evaluate(
+      (box) =>
+        box.getBoundingClientRect().bottom -
+        document.querySelector(".bulk")!.getBoundingClientRect().top,
+    );
+  expect(await hidden()).toBeGreaterThan(1);
   const before = await scrollY(page);
   await confirmRow(page, 30);
   await expect(numberBox(page, 31)).toBeFocused();
@@ -208,11 +208,7 @@ test("the next pending row is revealed only when it is out of view", async ({ pa
   expect(moved).toBeLessThanOrEqual(100); // just enough to show the row, never a jump
   // Rows sit on fractional pixels and the window scrolls in whole ones, so "fully in view" can
   // leave the box's bottom up to a pixel past the edge.
-  expect(
-    await numberBox(page, 31).evaluate(
-      (box) => box.getBoundingClientRect().bottom <= window.innerHeight + 1,
-    ),
-  ).toBe(true);
+  expect(await hidden()).toBeLessThanOrEqual(1);
 });
 
 test.describe("without JavaScript", () => {
@@ -259,7 +255,7 @@ test("fill a range across covers, confirm in one step and delete the draft", asy
   await page.reload();
   await summary(page).click();
   await expect(numberBox(page, 65)).toHaveValue("64");
-  page.once("dialog", dialog => dialog.accept());
+  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Delete draft batch" }).click();
   await expect(page).toHaveURL(/\/$/);
   expect((await page.request.get(batchUrl("range"))).status()).toBe(404);

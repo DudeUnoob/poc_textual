@@ -15,10 +15,12 @@ from http.client import HTTPConnection
 from fastapi import Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse
+from sqlalchemy import func, select
 
 import pipelines
 from .config import ROOT
-from .db import Batch, ExtractionRun, FieldCandidate, Page
+from .db import Batch, ExtractionRun, FieldCandidate, Page, SessionLocal
+from .schema import schema_for
 
 FRONTEND = ROOT / "frontend"
 STATIC = FRONTEND / ".next" / "static"
@@ -84,6 +86,13 @@ def pick(item, *fields):
     return {key: getattr(item, key) for key in fields}
 
 
+def _batch(batch):
+    known = schema_for(batch)
+    return {**pick(batch, "id", "name", "record_type", "when", "county", "state", "enumeration_district",
+                   "source_reference", "review_run_id", "manifest_unlocked"),
+            "census": bool(batch.census_year), "max_line": known.expected_lines}
+
+
 def _run(run):
     return {
         **pick(run, "id", "model", "status"),
@@ -105,17 +114,32 @@ def _draft(candidate):
             "probability": (candidate.evidence or {}).get("confidence_probability")}
 
 
+def wants_json(request: Request) -> bool:
+    """The review screen asks for data and swaps rows in place. Without JavaScript it gets pages."""
+    return request.url.path.startswith("/review/") and request.headers.get("accept") == "application/json"
+
+
+def collections() -> list[dict]:
+    """The kinds of record in the Workbench, for the menu. Built from what has been imported."""
+    with SessionLocal() as session:
+        rows = session.execute(select(Batch.record_type, Batch.census_year, Batch.period, func.count())
+                               .group_by(Batch.record_type, Batch.census_year, Batch.period)).all()
+    return sorted(({"record_type": kind, "when": str(year) if year else period or "", "batches": count}
+                   for kind, year, period, count in rows),
+                  key=lambda c: (c["record_type"].casefold(), c["when"]))
+
+
 def render(request: Request, route: str, context: dict, status_code: int = 200):
     user = request.state.user
     data = jsonable_encoder({
         **context, "csrf": request.state.csrf_token,
         "user": pick(user, "email", "role", "must_change_password") if user else None,
+        "collections": collections() if user and not wants_json(request) else [],
     }, custom_encoder={
-        Batch: lambda b: pick(b, "id", "name", "county", "state", "census_year", "enumeration_district",
-                              "source_reference", "review_run_id", "manifest_unlocked"),
+        Batch: _batch,
         ExtractionRun: _run, Page: _page, FieldCandidate: _draft,
     })
     payload = JSONResponse(data, status_code=status_code, headers=NO_STORE)
-    if request.url.path == "/review/claim" and request.headers.get("accept") == "application/json":
+    if wants_json(request):
         return payload
     return HTMLResponse(renderer.html(route, payload.body), status_code=status_code, headers=NO_STORE)

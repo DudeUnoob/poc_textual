@@ -6,7 +6,7 @@ from alembic.config import Config
 
 from .db import Base, engine
 
-revision = "0001_workbench"
+revision = "0002_record_types"
 
 
 def reject(conn, table, events, condition, message):

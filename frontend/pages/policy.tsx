@@ -1,5 +1,7 @@
+import { modelName } from "../lib/cells";
 import { useMemo, useState } from "react";
 import { Back, Title } from "../components/ui";
+import { Reasons } from "../components/sureness";
 export { getServerSideProps } from "../lib/server";
 
 type Bucket = {
@@ -65,18 +67,20 @@ export default function Policy({
   const summary = stats(selected);
   return (
     <div className="policy">
-      <Title>Review policy experiment</Title>
+      <Title>How accurate are the readings?</Title>
       <Back />
-      <div className="heading">
-        <div className="kicker">Bastrop County · Local pilot</div>
-        <h1>Review policy experiment</h1>
-        <p>
-          Explore how much work a confidence threshold would save and which mistakes would remain.
-          No decisions are applied.
-        </p>
+      <div className="head">
+        <div>
+          <h1>How accurate are the readings?</h1>
+          <p>
+            A pilot on Bastrop scans that people had already cleaned. Choose how sure a model must
+            be before its cell could skip review, and see which mistakes would get through. Nothing
+            here changes any data.
+          </p>
+        </div>
       </div>
-      <section className="panel">
-        <div className="policy-controls">
+      <section>
+        <div className="grid">
           <label>
             Census year
             <select
@@ -96,15 +100,17 @@ export default function Policy({
             </select>
           </label>
           <label>
-            Primary reading
+            Model
             <select value={model} onChange={(e) => setModel(e.target.value)}>
               {models.map((m) => (
-                <option key={m}>{m}</option>
+                <option key={m} value={m}>
+                  {modelName(m)}
+                </option>
               ))}
             </select>
           </label>
           <label>
-            Minimum confidence · {threshold}%
+            {"Skip review at " + threshold + "% sure or more"}
             <input
               type="range"
               min="50"
@@ -114,7 +120,7 @@ export default function Policy({
             />
           </label>
           <label>
-            Assumed reviewer accuracy · {human}%
+            {"Reviewers are right " + human + "% of the time"}
             <input
               type="range"
               min="90"
@@ -126,40 +132,39 @@ export default function Policy({
           </label>
         </div>
         <div className="line policy-options">
-          <label>
+          <label className="check">
             <input type="checkbox" checked={pair} onChange={(e) => setPair(e.target.checked)} />
-            Require both readings to agree
+            Both models must agree
           </label>
-          <label>
+          <label className="check">
             <input type="checkbox" checked={strict} onChange={(e) => setStrict(e.target.checked)} />
-            Exact normalized match
+            Count near misses as wrong
           </label>
-          <label>
+          <label className="check">
             <input
               type="checkbox"
               checked={nonblank}
               onChange={(e) => setNonblank(e.target.checked)}
             />
-            Nonblank reference cells only
+            Ignore cells that are blank on the scan
           </label>
         </div>
         <small>
-          Only aligned cells labeled high by the primary model with a numeric score can bypass
-          review here. Agreement compares normalized values, including shared blanks. Turning off
-          exact scoring uses the pilot’s field-specific tolerances.
+          Only cells the model rated “high” with a number can skip review. Two shared blanks count
+          as agreement. With near misses allowed, the pilot’s own tolerance for each column applies.
         </small>
       </section>
-      <section className="policy-stats">
+      <dl className="policy-stats">
         {[
-          ["Before review", pct(summary.baseline), summary.total + " scored cells"],
-          ["Sent to reviewers", pct(summary.review / summary.total), summary.review + " cells"],
+          ["Right before review", pct(summary.baseline), "of " + summary.total + " cells"],
+          ["Still need a person", pct(summary.review / summary.total), summary.review + " cells"],
           [
-            "Bypass accuracy",
+            "Right when skipped",
             pct(summary.precision),
-            summary.errors + " errors in " + summary.n + " cells",
+            summary.errors + " mistakes in " + summary.n + " cells",
           ],
           [
-            "Projected final",
+            "Right at the end",
             pct(summary.projected),
             summary.projected >= 0.99
               ? "At target"
@@ -168,16 +173,16 @@ export default function Policy({
                 : "Below 95% floor",
           ],
         ].map(([label, value, detail]) => (
-          <div className="panel" key={label}>
-            <small>{label}</small>
-            <h2>{value}</h2>
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
             <small>{detail}</small>
           </div>
         ))}
-      </section>
-      <section className="panel">
+      </dl>
+      <section>
         <div className="split">
-          <h2>Where errors remain</h2>
+          <h2>Where mistakes would remain</h2>
           <label>
             Group by{" "}
             <select value={by} onChange={(e) => setBy(e.target.value as typeof by)}>
@@ -193,12 +198,12 @@ export default function Policy({
               <tr>
                 {[
                   "Group",
-                  "Scored",
-                  "Before review",
-                  "To review",
-                  "Bypassed",
-                  "Bypass errors",
-                  "Projected final",
+                  "Cells",
+                  "Right before review",
+                  "Need a person",
+                  "Skipped",
+                  "Mistakes skipped",
+                  "Right at the end",
                 ].map((h) => (
                   <th key={h}>{h}</th>
                 ))}
@@ -223,15 +228,18 @@ export default function Policy({
           </table>
         </div>
         <p>
-          Projected final accuracy weights measured bypass accuracy and assumed reviewer accuracy by
-          the number of cells in each group. The 95% floor and 99% target are research proposals.
+          “Right at the end” combines the measured mistakes in skipped cells with the reviewer
+          accuracy you assume above. The 95% floor and 99% target are proposals, not project policy.
         </p>
         <small>
-          Only {scans[year]} scans from one district in {year}. Counts represent cells, including
-          repeated fields for each person. These are descriptive results from saved readings. Small
-          groups and related rows limit comparisons. Differences can reflect coding and alignment as
-          well as handwriting.
+          Only {scans[year]} scans from one district in {year}. Cells repeat for each person, and
+          small groups swing a lot. A difference can come from how a value was coded or lined up, as
+          well as from handwriting.
         </small>
+      </section>
+      <section className="policy-why">
+        <h2>How a model says how sure it is</h2>
+        <Reasons />
       </section>
     </div>
   );

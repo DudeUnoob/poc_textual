@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
+import { ListOrdered } from "lucide-react";
 import { Alert, Hidden, Post, Token } from "./ui";
 import type { Batch, Page } from "../lib/types";
-import { Files } from "lucide-react";
 export type ManifestProps = {
   batch: Batch;
   pages: Page[];
@@ -29,17 +29,15 @@ export function Manifest({
   pages,
   ready,
   locked,
-  reason,
   admin,
+  onConfirmed,
   onReadiness,
-}: ManifestProps & {
+}: Omit<ManifestProps, "reason"> & {
   admin: boolean;
+  onConfirmed: (count: number) => void;
   onReadiness: (readiness: Readiness) => void;
 }) {
   const url = "/batches/" + batch.id + "/manifest/";
-  // Open state is chosen once: a save that makes the batch ready must not close the list
-  // the reviewer is working in.
-  const [startOpen] = useState(!ready);
   const [saved, setSaved] = useState<Record<number, Saved>>({});
   const [errors, setErrors] = useState<Record<number, string>>({});
   const [unsaved, setUnsaved] = useState<Record<number, boolean>>({});
@@ -92,22 +90,40 @@ export function Manifest({
         ? r.kind === "cover"
         : Number.isInteger(r.number) && r.number > 0 && r.number <= 2147483647,
     );
+  // Most folders are already in order, so numbering them is one press.
+  const inOrder =
+    !locked && !census.some((r) => r.number != null) && census.length > 1 ? (
+      <button
+        type="button"
+        className="secondary"
+        onClick={() =>
+          setNumbers({
+            ...numbers,
+            [census[0].id]: "1",
+            [census.at(-1)!.id]: String(census.length),
+          })
+        }
+      >
+        <ListOrdered />
+        {"Number them 1 to " + census.length}
+      </button>
+    ) : null;
   const bulk = !locked && rows.length > 1 && (!ready || Object.values(unsaved).some(Boolean)) && (
-    <Post to={url + "confirm"} className="line">
+    <Post to={url + "confirm"} className="bulk">
       <Hidden values={{ rows: JSON.stringify(rows) }} />
-      <button disabled={!complete}>Confirm all pages</button>
       <small>
         {duplicates
-          ? "Check duplicate page numbers."
+          ? "Two pages have the same number."
           : mismatch
-            ? "The numbers do not match the count of census pages between them."
+            ? "The first and last numbers don’t match how many pages are between them."
             : rows.some((r) => r.inferred)
-              ? `${rows.filter((r) => r.inferred).length} numbers filled in. Check the order before confirming.`
-              : "Enter the first and last page numbers to fill the gaps. Covers are skipped."}
+              ? `${rows.filter((r) => r.inferred).length} numbers filled in. Look down the list, then confirm.`
+              : "Type the first and last page numbers and the ones between fill in."}
       </small>
+      {inOrder}
+      <button disabled={!complete}>Confirm all pages</button>
     </Post>
   );
-  const confirmedCount = retained.filter((p) => current(p).metadata_confirmed).length;
   const showError = (id: number, message?: string) =>
     setErrors((e) => {
       const next = { ...e };
@@ -128,8 +144,7 @@ export function Manifest({
     const box = next && numberBoxes.current.get(next.id);
     if (!box) return;
     box.focus({ preventScroll: true });
-    const { top, bottom } = box.getBoundingClientRect();
-    if (top < 0 || bottom > window.innerHeight) box.scrollIntoView({ block: "nearest" });
+    box.scrollIntoView({ block: "nearest" });
   }
 
   async function save(event: FormEvent<HTMLFormElement>, index: number) {
@@ -175,6 +190,10 @@ export function Manifest({
       };
       latest.current = { ...latest.current, [page.id]: now };
       setSaved(latest.current);
+      onConfirmed(
+        pages.filter((p) => !p.import_error && (latest.current[p.id] ?? p).metadata_confirmed)
+          .length,
+      );
       // An edit made while the save was in flight is newer than what the server confirmed.
       const changed = differs(form, now);
       setUnsaved((u) => ({ ...u, [page.id]: changed }));
@@ -186,18 +205,10 @@ export function Manifest({
   }
 
   return (
-    <details className="panel" open={startOpen}>
-      <summary>
-        <Files />
-        Page manifest{" "}
-        <small>
-          {retained.length} retained · {confirmedCount} of {retained.length} confirmed
-          {!ready && reason ? " · " + reason : ""}
-        </small>
-      </summary>
+    <>
       <p>
-        Check the file order and mark covers first. Enter the first and last census page numbers to
-        fill the gaps, then choose Confirm all pages below the list. Original scans stay unchanged.
+        Match each scan to the page number printed on it, and mark covers. The scans themselves are
+        never changed.
       </p>
       {locked ? (
         <>
@@ -205,11 +216,11 @@ export function Manifest({
             Locked: review has started.{" "}
             {admin
               ? "Unlocking is recorded in the audit log."
-              : "Ask an admin to unlock the page manifest."}
+              : "Ask an admin to unlock the pages."}
           </Alert>
           {admin && (
             <Post to={url + "unlock"}>
-              <button className="secondary">Unlock page manifest</button>
+              <button className="secondary">Unlock the pages</button>
             </Post>
           )}
         </>
@@ -218,11 +229,11 @@ export function Manifest({
         batch.review_run_id != null && (
           <>
             <Alert>
-              An administrator unlocked this manifest. Changes are recorded in the audit log.
+              An administrator unlocked the pages. Changes are recorded in the audit log.
             </Alert>
             {admin && (
               <Post to={url + "lock"}>
-                <button className="secondary">Lock page manifest again</button>
+                <button className="secondary">Lock the pages again</button>
               </Post>
             )}
           </>
@@ -232,10 +243,11 @@ export function Manifest({
         <table>
           <thead>
             <tr>
-              <th>File</th>
-              <th>SHA-256</th>
-              <th>Physical page and type</th>
-              <th>State</th>
+              <th>Scan</th>
+              <th>Page number and type</th>
+              <th>
+                <span className="sr">State</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -247,16 +259,15 @@ export function Manifest({
                     {p.import_error ? (
                       p.original_filename
                     ) : (
-                      <a href={"/batches/" + batch.id + "/pages/" + p.id + "/image"} target="_blank" rel="noreferrer">
+                      <a
+                        href={"/batches/" + batch.id + "/pages/" + p.id + "/image"}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={"Open the scan. SHA-256 " + p.hash}
+                      >
                         {p.original_filename}
                       </a>
                     )}
-                    {!p.import_error && (
-                      <div><a href={"/batches/" + batch.id + "/pages/" + p.id + "/layout"}>Edit layout</a></div>
-                    )}
-                  </td>
-                  <td>
-                    <code>{p.hash || "—"}</code>
                   </td>
                   <td>
                     <form
@@ -270,7 +281,7 @@ export function Manifest({
                       }}
                     >
                       <Token />
-                      <fieldset disabled={locked} className="line compact">
+                      <fieldset disabled={locked} className="page-fields">
                         <input
                           ref={(el) => {
                             if (el) numberBoxes.current.set(p.id, el);
@@ -305,15 +316,15 @@ export function Manifest({
                             setKinds((old) => ({ ...old, [p.id]: value }));
                           }}
                         >
-                          <option value="census">Census page</option>
+                          <option value="census">Page to read</option>
                           <option value="cover">Cover</option>
                         </select>
-                        <button className={now.metadata_confirmed ? "secondary" : ""}>
+                        <button className="secondary">
                           {now.metadata_confirmed ? "Save" : "Confirm"}
                         </button>
                       </fieldset>
                       {errors[p.id] && (
-                        <small role="alert" className="danger">
+                        <small role="alert" className="wrong">
                           {errors[p.id]}
                         </small>
                       )}
@@ -322,19 +333,19 @@ export function Manifest({
                   <td>
                     {p.import_error ? (
                       <>
-                        <span className="danger">{p.import_error}</span>
+                        <span className="wrong">{p.import_error}</span>
                         <Post to={"/batches/" + batch.id + "/pages/" + p.id + "/remove-error"}>
                           <button className="secondary">Remove rejected file</button>
                         </Post>
                       </>
                     ) : preview.get(p.id)?.inferred ? (
-                      <span className="badge in_review">Auto-filled</span>
+                      <span className="badge look">Filled in</span>
                     ) : now.metadata_confirmed && unsaved[p.id] ? (
-                      <span className="badge in_review">Unsaved change</span>
+                      <span className="badge look">Unsaved change</span>
                     ) : now.metadata_confirmed ? (
-                      <span className="badge reviewed">Confirmed</span>
+                      <span className="badge done">Confirmed</span>
                     ) : (
-                      <span className="badge in_review">Needs confirmation</span>
+                      <span className="badge">Needs confirmation</span>
                     )}
                   </td>
                 </tr>
@@ -344,6 +355,6 @@ export function Manifest({
         </table>
       </div>
       {bulk}
-    </details>
+    </>
   );
 }
