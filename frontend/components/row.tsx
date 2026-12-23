@@ -3,13 +3,17 @@ import {
   ArrowDown,
   ArrowRight,
   Check,
-  EyeOff,
-  History,
   CircleHelp,
   Clock,
+  EyeOff,
+  History,
+  Keyboard,
+  LocateFixed,
   Plus,
+  Save,
 } from "lucide-react";
 import { Hidden, Menu, Token, useSession } from "./ui";
+import { openKeys, useCommands, useKeysList, type Keys } from "./command";
 import { useLease, type Change, type Edit, type View } from "../lib/review";
 import {
   changedBy,
@@ -25,7 +29,7 @@ import {
   type Mark,
 } from "../lib/cells";
 import type { Activity } from "../lib/types";
-import { Scan } from "./scan";
+import { Scan, type Echo } from "./scan";
 import { SheetTable } from "./sheet";
 import { Sureness } from "./sureness";
 
@@ -103,6 +107,27 @@ export function ReadOnly({ view: v, children }: { view: View; children: ReactNod
       </div>
     </div>
   );
+}
+
+const deskKeys: Keys = [
+  ["Save the row and open the next", "Ctrl Enter"],
+  ["Next cell", "Enter"],
+  ["Previous cell", "Shift Enter"],
+  ["Next cell to check", "Alt ↓"],
+  ["Copy from the line above", "Ctrl D"],
+  ["Can’t read it", "Alt X"],
+  ["Put the reading back", "Esc"],
+  ["Edit inside the value", "F2"],
+];
+
+/** The cell as it would be saved now, for the scan to show under the handwriting. */
+function echoOf(cell: Cell, draft: Draft): Echo {
+  if (draft.mark === "unreadable") return { text: "can’t read", kind: "unread" };
+  if (draft.mark === "deferred") return { text: "later", kind: "unread" };
+  if (draft.value)
+    return { text: draft.value, kind: draft.value === cell.start ? "value" : "changed" };
+  if (cell.unread && draft.mark === "value") return { text: "not read", kind: "unread" };
+  return { text: "blank", kind: "blank" };
 }
 
 /** Everything known about the cell in hand, and the two or three things you might do with it. */
@@ -213,7 +238,9 @@ function CellBar({
             type="button"
             className="secondary"
             aria-pressed={draft.mark === "unreadable"}
-            title={"Mark " + column.label + " on line " + line + " as unreadable (Alt+X)"}
+            aria-keyshortcuts="Alt+X"
+            title={"Nobody could read " + column.label + " on line " + line}
+            data-keys="Alt X"
             onClick={() => mark("unreadable")}
           >
             <EyeOff />
@@ -294,6 +321,7 @@ export function Desk({
   const [current, setCurrent] = useState(claim.submission_id);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [seen, setSeen] = useState<string[]>([]);
+  const [noted, setNoted] = useState(false);
   const [asking, ask] = useState(false);
   const [active, setActive] = useState(() => firstLook(cells));
   const wanted = useRef<string>(undefined);
@@ -301,6 +329,7 @@ export function Desk({
     setCurrent(claim.submission_id);
     setDrafts({});
     setSeen([]);
+    setNoted(false);
     ask(false);
     setActive(firstLook(cells));
   }
@@ -310,7 +339,7 @@ export function Desk({
     const draft = draftOf(cell);
     return draft.mark !== cell.mark || draft.value !== cell.start;
   };
-  const unsaved = cells.some(changed);
+  const unsaved = noted || cells.some(changed);
   useEffect(() => onEdits(unsaved), [unsaved, onEdits]);
   function set(cell: Cell, draft: Draft) {
     setDrafts({ ...drafts, [cell.column.name]: draft });
@@ -390,7 +419,8 @@ export function Desk({
 
   const keys = useRef<(e: KeyboardEvent) => void>(undefined);
   keys.current = (e) => {
-    if (e.isComposing || document.querySelector("dialog[open]")) return;
+    // The command menu closes before this runs, so a key it used is marked rather than guessed.
+    if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
     const command = e.ctrlKey || e.metaKey;
     if (command && e.key === "Enter") {
       e.preventDefault();
@@ -438,10 +468,53 @@ export function Desk({
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  useKeysList("Reviewing a row", deskKeys);
+  useCommands([
+    {
+      id: "save",
+      name: "Save row and open the next",
+      icon: <Save />,
+      keys: "Ctrl Enter",
+      run: () => form.current?.requestSubmit(),
+    },
+    ...(toCheck.length
+      ? [
+          {
+            id: "check",
+            name: "Go to the next cell to check",
+            hint: toCheck.length + " on this row",
+            icon: <ArrowDown />,
+            keys: "Alt ↓",
+            run: nextCheck,
+          },
+        ]
+      : []),
+    {
+      id: "find",
+      name: "Find this row on the scan",
+      icon: <LocateFixed />,
+      run: () => document.querySelector<HTMLElement>(".scan .find")?.click(),
+    },
+  ]);
+  const [offline, setOffline] = useState(false);
+  useEffect(() => {
+    const check = () => setOffline(!navigator.onLine);
+    check();
+    window.addEventListener("online", check);
+    window.addEventListener("offline", check);
+    return () => {
+      window.removeEventListener("online", check);
+      window.removeEventListener("offline", check);
+    };
+  }, []);
+
   const compared = claim.fields.filter(
     (f) => edit.other?.agrees[f.field_name] !== undefined,
   ).length;
   const notes = [
+    ...(offline
+      ? ["You are offline. What you typed stays here. Save it when the connection is back."]
+      : []),
     ...(claim.reopened
       ? [
           "Reopen this finished row. Saving adds a new decision under your name and keeps the history.",
@@ -480,8 +553,10 @@ export function Desk({
         maxLine={batch.max_line}
         page={page_id}
         line={line}
+        lines={sheet.rows.map((r) => r.line)}
         field={active}
         span={cell?.span}
+        echo={cell && echoOf(cell, draftOf(cell))}
         upcoming={upcoming}
         layoutVersion={edit.pageLayout?.version}
         runId={run_id}
@@ -547,6 +622,16 @@ export function Desk({
         />
       </form>
       <div className="savebar">
+        <button
+          type="button"
+          className="plain desk-keys"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts"
+          data-keys="?"
+          onClick={openKeys}
+        >
+          <Keyboard />
+        </button>
         <div className="save-tools">
           {sheet.more.length > 0 && (
             <label className="add-column">
@@ -581,6 +666,7 @@ export function Desk({
             aria-label="Note for this row (optional)"
             placeholder="Add a note"
             autoComplete="off"
+            onChange={(e) => setNoted(!!e.target.value.trim())}
           />
         </div>
         <p className="save-hint" role="status">
@@ -611,7 +697,9 @@ export function Desk({
           className="plain checks"
           disabled={!toCheck.length}
           onClick={nextCheck}
-          title="Next cell to check (Alt+↓)"
+          aria-keyshortcuts="Alt+ArrowDown"
+          title={toCheck.length ? "Next cell to check" : undefined}
+          data-keys="Alt ↓"
         >
           {toCheck.length ? <ArrowDown /> : <Check />}
           {toCheck.length ? toCheck.length + " to check" : "All checked"}
@@ -623,6 +711,7 @@ export function Desk({
           type="submit"
           className="save"
           disabled={saving === "saving"}
+          aria-keyshortcuts="Control+Enter Meta+Enter"
         >
           {busy || (asking ? "Leave " + unanswered.length + " blank & save" : "Save row & next")}
           <ArrowRight />

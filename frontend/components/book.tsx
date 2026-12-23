@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, FileUp, Trash2, ZoomIn, ZoomOut } from "lucide-react";
-import { Alert, useSession } from "./ui";
+import { ask } from "./confirm";
+import { Alert, useGuard, useSession } from "./ui";
 import {
   download,
   exactNames,
@@ -214,6 +215,17 @@ export function BookEditor({
     fields: names,
   };
 
+  // Names count as kept once they are in a file, and the notes only in the file that holds both.
+  const work = JSON.stringify([unit, names]),
+    notes = JSON.stringify(anchors);
+  const kept = useRef({ work: "", notes: "[]" });
+  useGuard(
+    () =>
+      notes !== kept.current.notes ||
+      (work !== kept.current.work &&
+        work !== JSON.stringify(["Unknown", exactNames(b, header, fields)])),
+  );
+
   const warnings = [
     b.sheets[b.sheet].state !== "visible" && "This sheet is hidden in the workbook.",
     b.filter && "A filter covers " + b.filter + ", so Excel may hide some of these rows.",
@@ -253,11 +265,16 @@ export function BookEditor({
       const p = readProfile(await input.text(), headings);
       if (
         names.some(Boolean) &&
-        !window.confirm("Replace the column names with " + p.profile + " v" + p.version + "?")
+        !(await ask({
+          title: "Replace the column names?",
+          body: "The names from " + p.profile + " v" + p.version + " take their place.",
+          action: "Replace names",
+        }))
       )
         return;
       setNames(p.fields);
       setUnit(p.unit);
+      kept.current.work = JSON.stringify([p.unit, p.fields]);
       setProfile(p.profile);
       setVersion(p.version);
     } catch (e) {
@@ -296,6 +313,7 @@ export function BookEditor({
             "The file could not be prepared. Try again.",
         );
       download(await response.blob(), "unaligned-draft.xlsx");
+      kept.current.work = work;
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -423,7 +441,7 @@ export function BookEditor({
               <th scope="col">Row</th>
               {b.letters.map((l, i) => (
                 <th scope="col" key={l} data-on={i === column}>
-                  <span title={headings[i]}>
+                  <span title={headings[i] || undefined}>
                     <b>{l}</b> {headings[i].slice(0, 80) || "No heading"}
                   </span>
                   <input
@@ -511,7 +529,7 @@ export function BookEditor({
           <button
             className="secondary"
             disabled={busy}
-            onClick={() =>
+            onClick={() => {
               download(
                 {
                   status: "unaligned",
@@ -523,8 +541,9 @@ export function BookEditor({
                   problems,
                 },
                 "unaligned-preview.json",
-              )
-            }
+              );
+              kept.current = { work, notes };
+            }}
           >
             Everything, with your notes (JSON)
           </button>
@@ -549,7 +568,10 @@ export function BookEditor({
             <button
               className="secondary"
               disabled={!profile.trim() || !validVersion(version)}
-              onClick={() => download(saved, "column-profile.json")}
+              onClick={() => {
+                download(saved, "column-profile.json");
+                kept.current.work = work;
+              }}
             >
               Save the names
             </button>

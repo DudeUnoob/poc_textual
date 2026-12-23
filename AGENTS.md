@@ -70,14 +70,17 @@ create records.
 
 ### Interface rules
 
+- The design system is described in `docs/DESIGN_SYSTEM.md`. Read it before you change a
+  screen. Every colour, size and duration is a token in `frontend/styles/tokens.css`, with its
+  light and dark value together. Do not write a colour anywhere else.
 - Type: Geist for the interface, Geist Mono for line numbers and keys, and Atkinson
-  Hyperlegible Next (`--read`) for every transcribed value, because it keeps I, l, 1, O and
-  0 apart. All three are bundled. Nothing loads from a font service.
-- Colours, radii and shadows are tokens at the top of `frontend/styles/app.css`. Neutral
-  ground, black primary buttons, one blue for the current cell and links, one yellow for
-  "look here on the scan". Do not add another accent.
+  Hyperlegible Next (`--font-read`) for every transcribed value, because it keeps I, l, 1, O
+  and 0 apart. Newsreader is only for sign-in, empty and finished screens. All are bundled.
+  Nothing loads from a font service.
+- Colour has meaning: the brand colour is where you are, amber needs a look, red was not read,
+  green is settled. A word or an icon always goes with it. Do not add another accent.
 - The sidebar holds the main pages and the kinds of record. It shrinks to icons on the
-  review desk and the layout editor, and becomes a top bar under 860 px.
+  review desk and the layout editor, and becomes a top bar and a tab bar under 860 px.
 - Keep what reviewers asked for: the strip snaps to the field, the page reads as a
   spreadsheet in the cleaned workbook's column order, a correct row takes one key press,
   and choices nobody has to make stay folded away.

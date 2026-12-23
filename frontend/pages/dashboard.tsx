@@ -1,6 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { ArrowRight, Check, FolderOpen, Plus, Search } from "lucide-react";
-import { Live, Progress, Title, Token, initials, useSession, useStream } from "../components/ui";
+import {
+  Avatar,
+  Crumbs,
+  Live,
+  Progress,
+  Title,
+  Token,
+  useSession,
+  useStream,
+} from "../components/ui";
+import { useCommands, useKeysList } from "../components/command";
 import { Plate } from "../components/plate";
 import { ColumnNames } from "../components/columns";
 import { CENSUS, placeOf, type Counts, type Described, type Known } from "../lib/types";
@@ -62,7 +72,7 @@ function Resume({ b, page, now }: { b: Summary; page?: number; now: string }) {
   return (
     <section className="resume" aria-label="Pick up where you left off">
       {strip && (
-        <div className="resume-strip">
+        <a className="resume-strip" href={resumeUrl(b)} tabIndex={-1} aria-hidden="true">
           <img
             src={
               "/batches/" + b.batch_id + "/pages/" + b.last_page_id + "/crop?line=" + b.last_line
@@ -70,7 +80,8 @@ function Resume({ b, page, now }: { b: Summary; page?: number; now: string }) {
             alt=""
             onError={() => setStrip(false)}
           />
-        </div>
+          <i className="lens" />
+        </a>
       )}
       <div className="resume-text">
         <div>
@@ -96,23 +107,27 @@ function BatchRow({ b, hint }: { b: Summary; hint?: string }) {
   const run = b.status === "extracting" ? b.run : null;
   const url = "/batches/" + b.batch_id,
     review = b.status === "in_review";
+  const uploader = b.uploaded_by_me
+    ? "Uploaded by you"
+    : b.uploader_email
+      ? "Uploaded by " + b.uploader_email
+      : undefined;
   return (
     <li className="batch-card">
+      {b.when && <span className="hang batch-when">{b.when}</span>}
       <div className="batch-name">
-        <h2>
-          <a href={url}>{b.name}</a>
-        </h2>
-        <p
-          title={
-            b.uploaded_by_me
-              ? "Uploaded by you"
-              : b.uploader_email
-                ? "Uploaded by " + b.uploader_email
-                : undefined
-          }
-        >
-          {placeOf(b) || "Batch #" + b.batch_id}
-          {b.my_rows_reviewed > 0 && " · you reviewed " + count(b.my_rows_reviewed, "row")}
+        <h3>
+          <a href={url} data-row="">
+            <span style={{ viewTransitionName: "batch-" + b.batch_id }}>{b.name}</span>
+          </a>
+        </h3>
+        <p>
+          <span title={uploader}>
+            {[b.record_type, placeOf(b) || "Batch #" + b.batch_id].join(" · ")}
+          </span>
+          {b.my_rows_reviewed > 0 && (
+            <span>{" · you reviewed " + count(b.my_rows_reviewed, "row")}</span>
+          )}
         </p>
         {b.changed_fields > 0 && (
           <small className="changed">
@@ -120,25 +135,19 @@ function BatchRow({ b, hint }: { b: Summary; hint?: string }) {
           </small>
         )}
       </div>
-      <p className="batch-kind">
-        {b.record_type}
-        {b.when && <b>{b.when}</b>}
-      </p>
       <div className="batch-state">
         {b.status === "not_started" ? (
           <p>{hint ?? "Not started"}</p>
         ) : run ? (
           <>
-            <p>
-              <span className="badge busy">
-                {"Reading, " +
-                  run.completed_pages +
-                  " of " +
-                  count(run.total_pages, "page") +
-                  " done"}
-              </span>
-            </p>
             <Progress done={run.completed_pages} total={run.total_pages} />
+            <p>
+              {"Reading, " +
+                run.completed_pages +
+                " of " +
+                count(run.total_pages, "page") +
+                " done"}
+            </p>
           </>
         ) : b.status === "reviewed" ? (
           <p className="all-done">
@@ -146,19 +155,17 @@ function BatchRow({ b, hint }: { b: Summary; hint?: string }) {
           </p>
         ) : (
           <>
+            <Progress done={b.rows_done} total={b.rows_total} />
             <p>
               {b.rows_done + " of " + b.rows_total + " rows done"}
               {b.deferred > 0 && " · " + b.deferred + " to come back to"}
             </p>
-            <Progress done={b.rows_done} total={b.rows_total} />
           </>
         )}
       </div>
       <div className="batch-go">
         {b.present.map((email) => (
-          <span key={email} className="avatar" title={email + " is reviewing now"}>
-            {initials(email)}
-          </span>
+          <Avatar key={email} email={email} note="is reviewing now" />
         ))}
         <a
           className="button secondary"
@@ -172,14 +179,37 @@ function BatchRow({ b, hint }: { b: Summary; hint?: string }) {
   );
 }
 
+/** Batches stand under what they need next, so the work comes before the archive. */
+const stages: [Summary["status"], string][] = [
+  ["in_review", "In review"],
+  ["extracting", "Being read"],
+  ["not_started", "Being set up"],
+  ["reviewed", "Finished"],
+];
+
+/** The arrow keys walk the names, across the groups. */
+function walk(e: KeyboardEvent<HTMLElement>) {
+  const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  const from = document.activeElement;
+  if (!by || e.nativeEvent.isComposing || !from?.matches("[data-row], [data-search]")) return;
+  const all = Array.from(document.querySelectorAll<HTMLElement>("[data-search], [data-row]"));
+  const next = all[all.indexOf(from as HTMLElement) + by];
+  if (!next) return;
+  e.preventDefault();
+  next.focus();
+}
+
 const OTHER = "";
 
 function ImportPanel({
   empty,
+  quiet,
   known,
   batches,
 }: {
   empty: boolean;
+  /** Something else on the page is the next thing to do. */
+  quiet: boolean;
   known: Known[];
   batches: Summary[];
 }) {
@@ -230,7 +260,7 @@ function ImportPanel({
   );
   return (
     <details className="import" open={empty}>
-      <summary className={"button" + (empty ? " secondary" : "")}>
+      <summary className={"button" + (empty || quiet ? " secondary" : "")}>
         <Plus /> Import scans
       </summary>
       <form method="post" action="/batches" encType="multipart/form-data">
@@ -401,7 +431,16 @@ export default function Dashboard({
     mine = data.batches
       .filter((b) => ids.has(b.batch_id))
       .sort((a, b) => (b.last_active_at || "").localeCompare(a.last_active_at || ""));
-  const [query, setQuery] = useState("");
+  const [query, find] = useState("");
+  // The search stays in the address, so Back returns to the same short list.
+  useEffect(() => find(new URLSearchParams(location.search).get("q") ?? ""), []);
+  function setQuery(q: string) {
+    find(q);
+    const url = new URL(location.href);
+    if (q) url.searchParams.set("q", q);
+    else url.searchParams.delete("q");
+    history.replaceState(history.state, "", url);
+  }
   const inKind = (b: Summary) =>
     (!record || b.record_type === record) && (!when || b.when === when);
   const own = mine.filter(inKind),
@@ -425,6 +464,34 @@ export default function Dashboard({
   const resume = mine.find((b) => b.status === "in_review" && b.rows_left);
   const originals = new Map(initial.batches.map((b) => [b.batch_id, b]));
   const none = !data.batches.length;
+  useKeysList("On this page", [
+    ["Walk the batches", "↑ ↓"],
+    ["Open the batch", "Enter"],
+  ]);
+  useCommands([
+    ...(resume
+      ? [
+          {
+            id: "resume",
+            name: "Continue reviewing " + resume.name,
+            hint: resume.rows_left + " rows left",
+            icon: <ArrowRight />,
+            href: resumeUrl(resume),
+          },
+        ]
+      : []),
+    {
+      id: "import",
+      name: "Import scans",
+      icon: <Plus />,
+      run: () => {
+        const panel = document.querySelector<HTMLDetailsElement>(".import");
+        if (!panel) return;
+        panel.open = true;
+        panel.querySelector<HTMLElement>("input[type=file]")?.focus();
+      },
+    },
+  ]);
   // One address for each kind and period, so the menu, the filter and a shared link agree.
   const address = (to: Partial<Record<"tab" | "record" | "when", string>>) =>
     "/?" +
@@ -435,8 +502,9 @@ export default function Dashboard({
       .filter(Boolean)
       .sort();
   return (
-    <>
+    <div onKeyDown={walk}>
       <Title>Batches</Title>
+      {record && <Crumbs />}
       <div className="page-top">
         <div className="head">
           <div>
@@ -458,6 +526,7 @@ export default function Dashboard({
           known={known_columns}
           batches={initial.batches}
           empty={!initial.batches.length}
+          quiet={!!resume}
         />
       </div>
       {resume && (
@@ -501,6 +570,7 @@ export default function Dashboard({
                 type="search"
                 value={query}
                 placeholder="Find a batch"
+                data-search=""
                 onChange={(e) => setQuery(e.target.value)}
               />
             </label>
@@ -509,6 +579,7 @@ export default function Dashboard({
             <section className="blank">
               <Plate scene="empty" />
               <h2>You haven’t uploaded or reviewed a batch yet.</h2>
+              <p>Import scans to start one, or help with a batch somebody else started.</p>
               <a className="button secondary" href={address({ tab: "all" })}>
                 See all batches
               </a>
@@ -517,23 +588,36 @@ export default function Dashboard({
             <section className="blank">
               <Plate scene="lost" />
               <h2>No batch matches that.</h2>
+              <p>Search looks at names, places, years, kinds of record and batch numbers.</p>
               <a className="button secondary" href={address({ record: "", when: "" })}>
                 Clear filters
               </a>
             </section>
           ) : (
-            <ul className="batches">
-              {shown.map((b) => {
-                const old = originals.get(b.batch_id);
-                return (
-                  <BatchRow
-                    key={b.batch_id}
-                    b={b}
-                    hint={old?.status === b.status ? old.hint : undefined}
-                  />
-                );
-              })}
-            </ul>
+            stages.map(([stage, title]) => {
+              const group = shown.filter((b) => b.status === stage);
+              return (
+                group.length > 0 && (
+                  <section key={stage} className="stage" aria-labelledby={"stage-" + stage}>
+                    <h2 id={"stage-" + stage}>
+                      {title} <span>{group.length}</span>
+                    </h2>
+                    <ul className="batches">
+                      {group.map((b) => {
+                        const old = originals.get(b.batch_id);
+                        return (
+                          <BatchRow
+                            key={b.batch_id}
+                            b={b}
+                            hint={old?.status === b.status ? old.hint : undefined}
+                          />
+                        );
+                      })}
+                    </ul>
+                  </section>
+                )
+              );
+            })
           )}
         </>
       )}
@@ -542,6 +626,6 @@ export default function Dashboard({
           <a href="/review-policy">How accurate are the readings?</a>
         </p>
       )}
-    </>
+    </div>
   );
 }

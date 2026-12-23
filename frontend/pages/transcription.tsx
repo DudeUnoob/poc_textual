@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, Ellipsis, ScanLine } from "lucide-react";
-import { Alert, Menu, Progress, Title, useSession } from "../components/ui";
+import { Alert, Menu, Progress, Title, useGuard, useSession } from "../components/ui";
 import { Plate } from "../components/plate";
+import { ask } from "../components/confirm";
+import { useKeysList } from "../components/command";
 import { modelName } from "../lib/cells";
 import { send } from "../lib/send";
 export { getServerSideProps } from "../lib/server";
@@ -52,11 +54,14 @@ const written = (s: string | null) => (s === null ? "Can’t read" : s === "" ? 
 const shown = (r: Reading | null) =>
   !r ? "No reading" : r.status === "illegible" ? "Can’t read" : written(r.text);
 
+type Box = { left: number; top: number; width: number; height: number };
+
 /** The cell with a little of the page around it, so a stroke that crosses the rule is not cut off. */
 function Crop({ src, row, col }: { src: string; row: Row; col: Column }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [img, setImg] = useState<HTMLImageElement>();
   const [error, setError] = useState(false);
+  const [box, setBox] = useState<Box>();
   useEffect(() => {
     let live = true;
     const image = new Image();
@@ -78,35 +83,44 @@ function Crop({ src, row, col }: { src: string; row: Row; col: Column }) {
       height = (row.bottom - row.top) * h;
     const padX = Math.max(width * 0.12, 10),
       padY = height * 0.45;
-    const scale = Math.min(5, 1500 / (width + 2 * padX), 420 / (height + 2 * padY));
-    canvas.width = Math.round((width + 2 * padX) * scale);
-    canvas.height = Math.round((height + 2 * padY) * scale);
-    const ctx = canvas.getContext("2d")!;
-    ctx.drawImage(
-      img,
-      col.left * w - padX,
-      row.top * h - padY,
-      width + 2 * padX,
-      height + 2 * padY,
-      0,
-      0,
-      canvas.width,
-      canvas.height,
-    );
-    ctx.fillStyle = "#f4f4f1b3";
-    const [x, y, cw, ch] = [padX, padY, width, height].map((n) => n * scale);
-    ctx.beginPath();
-    ctx.rect(0, 0, canvas.width, canvas.height);
-    ctx.rect(x, y, cw, ch);
-    ctx.fill("evenodd");
-    ctx.strokeStyle = "#ffd43b";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(x, y, cw, ch);
+    const wide = width + 2 * padX,
+      tall = height + 2 * padY;
+    const scale = Math.min(5, 1500 / wide, 420 / tall);
+    canvas.width = Math.round(wide * scale);
+    canvas.height = Math.round(tall * scale);
+    canvas
+      .getContext("2d")!
+      .drawImage(
+        img,
+        col.left * w - padX,
+        row.top * h - padY,
+        wide,
+        tall,
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+      );
+    const part = (n: number, of: number) => (n / of) * 100;
+    setBox({
+      left: part(padX, wide),
+      top: part(padY, tall),
+      width: part(width, wide),
+      height: part(height, tall),
+    });
   }, [img, row, col]);
   return (
     <div className="cell-photo" aria-busy={!img && !error}>
       {error && <p>The scan did not load. Open the original before you decide.</p>}
-      <canvas hidden={!img} ref={ref} aria-label="Original cell crop" />
+      <div hidden={!img}>
+        <canvas ref={ref} aria-label="Original cell crop" />
+        {box && (
+          <i
+            className="lens"
+            style={Object.fromEntries(Object.entries(box).map(([k, v]) => [k, v + "%"]))}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -235,6 +249,8 @@ export default function Transcription(p: Props) {
     };
   }, [base, running]);
 
+  useGuard(() => !!text.trim());
+
   async function start() {
     setBusy(true);
     setError("");
@@ -252,8 +268,17 @@ export default function Transcription(p: Props) {
       setBusy(false);
     }
   }
-  function go(key: string) {
-    if (text && !window.confirm("Leave this cell without saving what you typed?")) return false;
+  async function go(key: string) {
+    if (
+      text &&
+      !(await ask({
+        title: "Leave this cell without saving?",
+        body: "What you typed for it is lost.",
+        action: "Leave the cell",
+        danger: true,
+      }))
+    )
+      return false;
     setSelected(key);
     setText("");
     setSaved("");
@@ -283,6 +308,11 @@ export default function Transcription(p: Props) {
     }
   }
 
+  useKeysList("Checking a cell", [
+    ["Take the first reading", "1"],
+    ["Take the second reading", "2"],
+  ]);
+
   // 1 and 2 take a reading from anywhere on the page except a text box.
   const keys = useRef(decide);
   keys.current = decide;
@@ -291,7 +321,7 @@ export default function Transcription(p: Props) {
   has.current = readings;
   useEffect(() => {
     function press(e: KeyboardEvent) {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
       if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select")) return;
       const i = ["1", "2"].indexOf(e.key);
       if (i >= 0 && has.current[i]) void keys.current(i ? "second" : "primary");
@@ -305,7 +335,7 @@ export default function Transcription(p: Props) {
       <Title>{"Cells of " + p.name}</Title>
       <header className="bar">
         <div className="where">
-          <a className="back" href={p.back}>
+          <a className="back" href={p.back} aria-label="Layout editor">
             <ArrowLeft />
             <span>Layout editor</span>
           </a>
@@ -355,7 +385,8 @@ export default function Transcription(p: Props) {
                 value={filter}
                 disabled={busy}
                 onChange={(e) => {
-                  if (go("")) setFilter(e.target.value as Filter);
+                  const to = e.target.value as Filter;
+                  void go("").then((left) => left && setFilter(to));
                 }}
               >
                 <option value="flagged">Flagged ({tally("flagged")})</option>
@@ -371,7 +402,7 @@ export default function Transcription(p: Props) {
                     className="plain"
                     aria-pressed={at === i}
                     disabled={busy}
-                    onClick={() => go(c.key)}
+                    onClick={() => void go(c.key)}
                   >
                     <span>{place(c)}</span>
                     <small>{c.decision ? "Reviewed" : (c.reason ?? "Models agree")}</small>
@@ -396,7 +427,7 @@ export default function Transcription(p: Props) {
                       className="plain"
                       aria-label="Previous cell"
                       disabled={busy || !at}
-                      onClick={() => go(list[at - 1].key)}
+                      onClick={() => void go(list[at - 1].key)}
                     >
                       <ChevronLeft />
                     </button>
@@ -404,7 +435,7 @@ export default function Transcription(p: Props) {
                       className="plain"
                       aria-label="Next cell"
                       disabled={busy || at === list.length - 1}
-                      onClick={() => go(list[at + 1].key)}
+                      onClick={() => void go(list[at + 1].key)}
                     >
                       <ChevronRight />
                     </button>

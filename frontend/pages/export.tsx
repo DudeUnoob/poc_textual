@@ -1,6 +1,6 @@
 import { ArrowDownToLine } from "lucide-react";
 import { Plate } from "../components/plate";
-import { Title } from "../components/ui";
+import { Crumbs, Title } from "../components/ui";
 export { getServerSideProps } from "../lib/server";
 const files = [
   ["xlsx", "XLSX", "For Excel, columns in the order of the cleaned workbook"],
@@ -30,6 +30,7 @@ export default function Export({
   return (
     <section className="slim">
       <Title>Download export</Title>
+      <Crumbs />
       <Plate scene={status === "approved" ? "done" : "start"} />
       <h1>
         {(status === "approved"

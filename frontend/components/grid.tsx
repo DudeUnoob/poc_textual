@@ -19,7 +19,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { Alert, Menu, useSession } from "./ui";
+import { Alert, Menu, useGuard, useSession } from "./ui";
 import { GridScan } from "./gridscan";
 import { Plan } from "./plan";
 import { send } from "../lib/send";
@@ -189,16 +189,7 @@ export function GridEditor({
   const hint = doc.suggestions?.[rows[row].label]?.[columns[col].field];
   const said = cells[cellKey(rows[row], columns[col])] ?? "";
 
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      if (leaving.current) return;
-      e.preventDefault();
-      e.returnValue = true;
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  useGuard(() => dirty && !leaving.current);
 
   function remember() {
     setHistory((h) => [...h.slice(-39), draft]);
@@ -320,7 +311,11 @@ export function GridEditor({
     >
       <header className="bar">
         <div className="where">
-          <a className="back" href={batchUrl ?? "/layouts"}>
+          <a
+            className="back"
+            href={batchUrl ?? "/layouts"}
+            aria-label={batchUrl ? "Back to batch" : "All forms"}
+          >
             <ArrowLeft />
             <span>{batchUrl ? "Back to batch" : "All forms"}</span>
           </a>

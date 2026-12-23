@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 type Row = "blank" | "ink" | "done" | "here" | "held";
 const scenes: Record<string, Row[]> = {
   start: ["done", "done", "here", "ink", "ink"],
@@ -7,54 +9,54 @@ const scenes: Record<string, Row[]> = {
   lost: ["ink", "ink", "blank", "ink", "ink"],
 };
 const lengths = [
-  [26, 40],
-  [34, 28],
-  [22, 46],
-  [30, 34],
-  [38, 24],
+  [22, 40],
+  [32, 26],
+  [20, 44],
+  [28, 32],
+  [36, 20],
 ];
 
 /** A page of rows, showing what state the work is in. */
 export function Plate({ scene }: { scene: keyof typeof scenes }) {
   return (
     <svg className="plate" viewBox="0 0 156 112" aria-hidden="true">
-      <rect x="8.5" y="4.5" width="139" height="99" rx="10" fill="#fff" stroke="#d8d8d2" />
+      <rect className="sheet-of" x="8.5" y="4.5" width="139" height="103" rx="9" />
+      {[0, 1, 2, 3, 4].map((i) => (
+        <path key={i} className="ruled" d={"M9 " + (27.5 + i * 18.5) + "h138"} />
+      ))}
+      <path className="margin" d="M37.5 5v102M40.5 5v102" />
       {scenes[scene].map((row, i) => {
         const y = 17 + i * 18.5,
           [a, b] = lengths[i];
+        const written = (
+          <path
+            className={row === "here" ? "ink-here" : row === "held" ? "ink-held" : "ink"}
+            d={"M50 " + y + "h" + a + "M" + (60 + a) + " " + y + "h" + b}
+            strokeWidth="4"
+            strokeLinecap="round"
+          />
+        );
+        if (row === "here")
+          return (
+            <g key={i} className="plate-here">
+              <rect className="rule-here" x="3.5" y={y - 8.5} width="149" height="17" rx="4.5" />
+              {written}
+            </g>
+          );
         return (
-          <g key={i}>
-            {i < 4 && <path d={"M9 " + (y + 9.2) + "h138"} stroke="#e8e8e4" />}
-            {row === "here" && (
-              <rect
-                x="14"
-                y={y - 7}
-                width="128"
-                height="14"
-                rx="4"
-                fill="#ffd43b"
-                className="plate-here"
-              />
-            )}
-            {row !== "blank" && (
-              <path
-                d={"M40 " + y + "h" + a + "M" + (50 + a) + " " + y + "h" + b}
-                stroke={row === "here" ? "#17181c" : row === "held" ? "#cfdefa" : "#c3c4c0"}
-                strokeWidth="4"
-                strokeLinecap="round"
-              />
-            )}
+          <g key={i} style={{ "--n": i } as CSSProperties}>
+            {row !== "blank" && written}
             {row === "done" && (
               <path
-                d={"m20.5 " + y + " 3 3.2 5.5-6.4"}
+                className="tick"
+                d={"m18 " + y + " 3 3.2 5.5-6.4"}
                 fill="none"
-                stroke="#1f9457"
                 strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             )}
-            {row === "held" && <circle cx="24.5" cy={y} r="4" fill="#1662dd" />}
+            {row === "held" && <circle className="held" cx="22" cy={y} r="4" />}
           </g>
         );
       })}

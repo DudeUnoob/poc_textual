@@ -39,6 +39,20 @@ test("preview an unaligned workbook, inspect a scan, reuse an exact mapping and 
   await expect(page.getByText(/Two columns share the name/)).toBeVisible();
   await expect(page.getByText("Used twice")).toHaveCount(2);
   await page.getByLabel("Name for column C").fill("Alternate age");
+
+  // Leaving asks first. Staying keeps the names, and the button that was pressed is usable again.
+  const account = page.locator('summary[aria-label^="Account for"]');
+  const out = page.getByRole("button", { name: "Sign out" });
+  await account.click();
+  const asked = page.waitForEvent("dialog", (question) => {
+    void question.dismiss();
+    return true;
+  });
+  await out.click();
+  expect((await asked).type()).toBe("beforeunload");
+  await expect(page.locator("[data-pending]")).toHaveCount(0);
+  await expect(page.getByLabel("Name for column C")).toHaveValue("Alternate age");
+  await page.keyboard.press("Escape");
   await page.getByLabel(/to look at/).selectOption("4");
   await expect(page.locator(".book-cell", { hasText: "Same line as the row above" })).toBeVisible();
   await click("First");
@@ -58,8 +72,8 @@ test("preview an unaligned workbook, inspect a scan, reuse an exact mapping and 
   await page.getByLabel("Form or schedule").fill("Pilot");
   const profile = await download("Save the names", "column-profile.json");
   await page.getByLabel("Name for column B").fill("");
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByLabel("Load saved names").setInputFiles(profile);
+  await page.getByRole("alertdialog").getByRole("button", { name: "Replace names" }).click();
   await expect(page.getByLabel("Name for column B")).toHaveValue("Age");
   const preview = await download("Everything, with your notes (JSON)", "unaligned-preview.json");
   const plan = JSON.parse(await readFile(preview, "utf8"));
@@ -72,8 +86,8 @@ test("preview an unaligned workbook, inspect a scan, reuse an exact mapping and 
   const xlsx = await download("Spreadsheet with these names (XLSX)", "unaligned-draft.xlsx");
   expect((await readFile(xlsx)).subarray(0, 2).toString()).toBe("PK");
 
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("combobox", { name: "Worksheet", exact: true }).selectOption("1");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Close the sheet" }).click();
   await expect(page.getByText("This sheet is hidden in the workbook.")).toBeVisible();
   await page.getByText("Reuse these names on another sheet").click();
   await page.getByLabel("Load saved names").setInputFiles(profile);
@@ -81,4 +95,7 @@ test("preview an unaligned workbook, inspect a scan, reuse an exact mapping and 
     "These names belong to a sheet with different headings",
   );
   await expect(page.getByLabel("Name for column A")).toHaveValue("");
+  // Nothing is left to lose here, so leaving does not ask.
+  await page.getByRole("link", { name: "Batches", exact: true }).click();
+  await expect(page.getByRole("searchbox", { name: "Find a batch" })).toBeVisible();
 });

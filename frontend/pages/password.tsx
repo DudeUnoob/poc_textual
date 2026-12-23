@@ -1,10 +1,11 @@
-import { Alert, PasswordInput, Post, Title, useSession } from "../components/ui";
+import { Alert, Crumbs, PasswordInput, Post, Title, useSession } from "../components/ui";
 export { getServerSideProps } from "../lib/server";
 export default function Password({ done, error }: { done: boolean; error?: string }) {
   const { user } = useSession();
   return (
     <section className="slim">
       <Title>Change password</Title>
+      {!user.must_change_password && <Crumbs />}
       <h1>{user.must_change_password ? "Choose your own password" : "Change password"}</h1>
       {done ? (
         <>

@@ -468,6 +468,17 @@ def test_dashboard_continue_card_after_a_save(app, clock):
     assert everything.status_code == 200 and 'aria-current="page">All batches' in everything.text
 
 
+def test_the_command_menu_lists_batches_by_name_and_place_only(app, clock):
+    first, _, _ = _batch()
+    second, _, _ = _batch()
+    client, _ = _client(app)
+    batches = client.get("/jump").json()["batches"]
+    assert [b["id"] for b in batches[:2]] == [second, first]
+    assert set(batches[0]) == {"id", "name", "record_type", "when", "county", "state", "enumeration_district"}
+    client.cookies.clear()
+    assert client.get("/jump", follow_redirects=False).status_code in {303, 401}
+
+
 # --------------------------------------------------------------------------- streams
 
 def _read_events(response, limit=200):

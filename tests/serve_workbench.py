@@ -69,47 +69,57 @@ def main():
             page = session.get(Page, page_id)
             page.stored_path, page.sha256 = str(stored), sha256_file(stored)
             session.commit()
-        # One batch per manifest test, so saves in one test never change another's counts.
+        # One batch per manifest test, so saves in one test never change another's counts. The desk specs
+        # have their own too, because a row stays reserved for the tab that opened it.
         manifest_batches = {name: _manifest_batch(confirmed_through=39 if name == "deep" else 0)
                             for name in ("place", "deep", "invalid", "dropped", "during", "reveal", "nojs", "range")}
         manifest_batches["golden"] = batch_id
-        manifest_batches["household"] = _household_batch(scan)
+        manifest_batches["household"] = _named_batch(scan, "Household numbers", [HOUSEHOLD])
+        manifest_batches["interface"] = _named_batch(scan, "Interface checks", [HOUSEHOLD])
+        manifest_batches["handover"] = _named_batch(scan, "Handover", [HOUSEHOLD[:1], HOUSEHOLD[3:]])
         try:
             asyncio.run(run_browser(ROOT, uploads, manifest_batches))
         finally:
             engine.dispose()
 
 
-def _household_batch(scan: Path) -> int:
-    """Four 1860 lines. The dwelling and family are written once each, and race is left blank."""
+# Four 1860 lines. The dwelling and family are written once each, and race is left blank.
+HOUSEHOLD = [
+    {"Dwelling Number": "12", "Family Number": "14", "Surname": "Nash", "Given Name": "Ruth"},
+    {"Surname": "Nash", "Given Name": "Ada"},
+    {"Surname": "Nash", "Given Name": "Tom"},
+    {"Dwelling Number": "13", "Family Number": "15", "Surname": "Pryor", "Given Name": "Ann"},
+]
+
+
+def _named_batch(scan: Path, name: str, pages: list[list[dict]]) -> int:
+    """An 1860 batch that has been read, with the people given for each page."""
     from workbench.db import Batch, ExtractionRun, FieldCandidate, Page, SessionLocal
     from workbench.schema import get_schema
     from workbench.services import STORAGE_DIR, sha256_file
-    people = [
-        {"Dwelling Number": "12", "Family Number": "14", "Surname": "Nash", "Given Name": "Ruth"},
-        {"Surname": "Nash", "Given Name": "Ada"},
-        {"Surname": "Nash", "Given Name": "Tom"},
-        {"Dwelling Number": "13", "Family Number": "15", "Surname": "Pryor", "Given Name": "Ann"},
-    ]
     with SessionLocal() as session:
-        batch = Batch(name="Household numbers", county="Bastrop", state="Texas", census_year=1860,
+        batch = Batch(name=name, county="Bastrop", state="Texas", census_year=1860,
                       enumeration_district="Bastrop")
         session.add(batch)
         session.flush()
-        stored = STORAGE_DIR / f"batch_{batch.id}" / "sheet_01.png"
-        stored.parent.mkdir()
-        shutil.copyfile(scan, stored)
-        page = Page(batch_id=batch.id, original_filename=stored.name, stored_path=str(stored),
-                    sha256=sha256_file(stored), page_number=1, metadata_confirmed=True)
         run = ExtractionRun(batch_id=batch.id, model="@offline/gpt-6.3-astra", status="completed", config={})
-        session.add_all([page, run])
-        session.flush()
-        for line, person in enumerate(people, start=1):
-            for field in get_schema(1860).fields:
-                value = person.get(field)
-                session.add(FieldCandidate(run_id=run.id, page_id=page.id, line_number=line, field_name=field,
-                                           raw_value=value or "", normalized_value=value, model_confidence="high",
-                                           source_pass="t", row_legibility="clear", priority=1))
+        session.add(run)
+        for number, people in enumerate(pages, start=1):
+            stored = STORAGE_DIR / f"batch_{batch.id}" / f"sheet_{number:02d}.png"
+            stored.parent.mkdir(exist_ok=True)
+            # Bytes after the end of a PNG are ignored, and give each page a scan of its own.
+            stored.write_bytes(scan.read_bytes() + b"\0" * (number - 1))
+            page = Page(batch_id=batch.id, original_filename=stored.name, stored_path=str(stored),
+                        sha256=sha256_file(stored), page_number=number, metadata_confirmed=True)
+            session.add(page)
+            session.flush()
+            for line, person in enumerate(people, start=1):
+                for field in get_schema(1860).fields:
+                    value = person.get(field)
+                    session.add(FieldCandidate(
+                        run_id=run.id, page_id=page.id, line_number=line, field_name=field, raw_value=value or "",
+                        normalized_value=value, model_confidence="high", source_pass="t", row_legibility="clear",
+                        priority=1))
         session.commit()
         return batch.id
 

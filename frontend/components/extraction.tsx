@@ -273,7 +273,7 @@ export function Extraction({
       )}
       {!!earlier.length && (
         <details className="fold">
-          <summary>Previous extraction runs ({earlier.length})</summary>
+          <summary>{"Earlier readings (" + earlier.length + ")"}</summary>
           {earlier.map((r) => (
             <details key={r.id} className="fold">
               <summary title={r.model}>

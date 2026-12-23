@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from "react";
-import { ArrowRight, Check, Download } from "lucide-react";
+import { ArrowRight, Check, Columns3, Download, GitCompareArrows, ListChecks } from "lucide-react";
 import {
   Alert,
-  Back,
+  Avatar,
+  Crumbs,
   Hidden,
   Live,
   Post,
@@ -14,6 +15,7 @@ import {
 import { Manifest, type ManifestProps, type Readiness } from "../components/manifest";
 import { Extraction, readingState, type ExtractionProps } from "../components/extraction";
 import { ColumnNames, Headings } from "../components/columns";
+import { useCommands } from "../components/command";
 import { kindOf, placeOf, type Activity, type Known, type Snapshot } from "../lib/types";
 export { getServerSideProps } from "../lib/server";
 type Props = ManifestProps &
@@ -33,7 +35,7 @@ type Props = ManifestProps &
     error?: string;
   };
 
-/** Each person once: "ana@example.edu (page 1, lines 3, 8; page 2, line 1)". */
+/** Each person once, with the lines they have open: "page 1, lines 3, 8; page 2, line 1". */
 function whoIsWhere(reserved: Activity[]) {
   const people = new Map<string, Map<number, number[]>>();
   for (const { by, page, line } of reserved) {
@@ -41,23 +43,98 @@ function whoIsWhere(reserved: Activity[]) {
     pages.set(page, [...(pages.get(page) ?? []), line]);
     people.set(by, pages);
   }
-  return [...people]
-    .map(([by, pages]) => {
-      const rows = [...pages].map(
+  return [...people].map(([by, pages]) => ({
+    by,
+    where: [...pages]
+      .map(
         ([page, lines]) => `page ${page}, line${lines.length > 1 ? "s" : ""} ${lines.join(", ")}`,
-      );
-      return `${by} (${rows.join("; ")})`;
-    })
-    .join(", ");
+      )
+      .join("; "),
+  }));
+}
+
+/** What the batch is and who is on it, beside the steps. */
+function About({
+  batch: b,
+  snap: s,
+  pages,
+}: {
+  batch: Props["batch"];
+  snap: Snapshot;
+  pages: number;
+}) {
+  const url = "/batches/" + b.id;
+  const facts: [string, ReactNode][] = [
+    ["Record", b.record_type],
+    [b.census ? "Census year" : "Date", b.when],
+    ["Place", placeOf(b)],
+    ["Source", b.source_reference],
+    ["Scans", pages],
+    ["Batch", "#" + b.id],
+  ];
+  const now = whoIsWhere(s.reserved);
+  return (
+    <aside className="about" aria-label="About this batch">
+      <section>
+        <h2>About this batch</h2>
+        <dl>
+          {facts
+            .filter(([, value]) => value)
+            .map(([name, value]) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+        </dl>
+      </section>
+      {now.length > 0 && (
+        <section>
+          <h2>Reviewing now</h2>
+          <ul className="folk">
+            {now.map(({ by, where }) => (
+              <li key={by}>
+                <Avatar email={by} />
+                <span>
+                  {by}
+                  <small>{where}</small>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {s.recent_saves.length > 0 && (
+        <section>
+          <h2>Latest saves</h2>
+          <ul className="folk">
+            {s.recent_saves.slice(0, 5).map((save) => (
+              <li key={save.page_id + "-" + save.line}>
+                <Avatar email={save.by} />
+                <span>
+                  <a href={url + "/rows/" + save.page + "/" + save.line + "?view=1"}>
+                    {"Page " + save.page + ", line " + save.line}
+                  </a>
+                  <small>{save.by}</small>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </aside>
+  );
 }
 
 function Step({
+  n,
   name,
   status,
   done,
   now,
   children,
 }: {
+  n: number;
   name: string;
   status: ReactNode;
   done: boolean;
@@ -70,7 +147,7 @@ function Step({
     <li className={done ? "done" : now ? "now" : ""}>
       <details open={now || openedHere}>
         <summary>
-          <span className="step-mark">{done && <Check aria-label="Done" />}</span>
+          <span className="step-mark">{done ? <Check aria-label="Done" /> : n}</span>
           <h2>{name}</h2>
           <small>{status}</small>
         </summary>
@@ -98,6 +175,7 @@ export default function BatchPage(props: Props) {
   const next = s.newer_run_id;
   const reading = readingState(props, s.run_cards);
   const template = retained.find((p) => p.kind === "census") ?? retained[0];
+  const reviewers = new Set(s.reserved.map((r) => r.by)).size;
   const reviewed = s.rows_total > 0 && !s.rows_left;
   const { columns, own_columns, known_columns } = props;
   const now = !ready
@@ -109,6 +187,45 @@ export default function BatchPage(props: Props) {
         : columns.length
           ? "reading"
           : "columns";
+  useCommands([
+    ...(s.rows_left > 0
+      ? [
+          {
+            id: "review",
+            name: "Review the next row",
+            hint: s.rows_left + " rows left",
+            icon: <ArrowRight />,
+            href: "/review/rows/next?batch_id=" + b.id,
+          },
+        ]
+      : []),
+    ...(s.review_run_id != null
+      ? [
+          {
+            id: "coverage",
+            name: "Check rows and release",
+            icon: <ListChecks />,
+            href: url + "/coverage",
+          },
+        ]
+      : []),
+    {
+      id: "models",
+      name: "Compare model drafts",
+      icon: <GitCompareArrows />,
+      href: url + "/models",
+    },
+    ...(template
+      ? [
+          {
+            id: "layout",
+            name: "Set up rows and columns",
+            icon: <Columns3 />,
+            href: url + "/pages/" + template.id + "/layout",
+          },
+        ]
+      : []),
+  ]);
   const naming = (
     <Post to={url + "/columns"}>
       <ColumnNames known={known_columns} start={own_columns ? columns : []}>
@@ -117,21 +234,17 @@ export default function BatchPage(props: Props) {
     </Post>
   );
   return (
-    <div className="narrow">
+    <div className="batch">
       <Title>{b.name}</Title>
-      <div className="split">
-        <Back />
-        <Live status={status} />
-      </div>
+      <Crumbs />
       <div className="head">
         <div>
-          <h1>{b.name}</h1>
-          <p>
-            {[kindOf(b), placeOf(b), b.source_reference, "Batch #" + b.id]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
+          <h1 className="named" style={{ viewTransitionName: "batch-" + b.id }}>
+            {b.name}
+          </h1>
+          <p>{[kindOf(b), placeOf(b)].filter(Boolean).join(" · ")}</p>
         </div>
+        <Live status={status} />
       </div>
       <Alert>{error}</Alert>
       {s.worker_status && s.worker_status !== "online" && reading.active && (
@@ -148,8 +261,10 @@ export default function BatchPage(props: Props) {
           {switched === 1 ? "" : "s"} stayed on the previous run.
         </Alert>
       )}
+      <About batch={b} snap={s} pages={props.pages.length} />
       <ol className="steps">
         <Step
+          n={1}
           name="Pages"
           done={ready}
           now={now === "pages"}
@@ -170,6 +285,7 @@ export default function BatchPage(props: Props) {
           />
         </Step>
         <Step
+          n={2}
           name="Columns"
           done={columns.length > 0}
           now={now === "columns"}
@@ -198,6 +314,7 @@ export default function BatchPage(props: Props) {
           )}
         </Step>
         <Step
+          n={3}
           name="Reading"
           done={reading.done}
           now={now === "reading" || reading.active || reading.failed}
@@ -220,6 +337,7 @@ export default function BatchPage(props: Props) {
           />
         </Step>
         <Step
+          n={4}
           name="Review"
           done={reviewed}
           now={now === "review" || next != null}
@@ -239,7 +357,9 @@ export default function BatchPage(props: Props) {
               <div className="split">
                 <p>
                   {s.reserved.length
-                    ? "Reviewing now: " + whoIsWhere(s.reserved)
+                    ? reviewers === 1
+                      ? "One person is reviewing now."
+                      : reviewers + " people are reviewing now."
                     : s.rows_left
                       ? "Nobody is reviewing right now."
                       : "Every row has been checked."}
@@ -296,6 +416,7 @@ export default function BatchPage(props: Props) {
           )}
         </Step>
         <Step
+          n={5}
           name="Release"
           done={false}
           now={now === "release"}
@@ -325,7 +446,11 @@ export default function BatchPage(props: Props) {
         <Post
           to={url + "/delete"}
           className="aside"
-          confirm={`Permanently delete "${b.name}", its uploaded scans and extraction drafts? This cannot be undone.`}
+          confirm={{
+            title: `Delete “${b.name}”?`,
+            body: "Its uploaded scans and every draft reading go with it. This cannot be undone.",
+            action: "Delete batch",
+          }}
         >
           <Hidden values={{ created_at: props.delete_token }} />
           <button className="plain danger">Delete draft batch</button>

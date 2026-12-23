@@ -1,0 +1,231 @@
+/* The design tokens. Every colour, size and duration in the Workbench comes from here.
+   A colour token holds its light and its dark value side by side, so the two themes cannot drift. */
+:root {
+  color-scheme: light dark;
+
+  /* The palette: slate grey, powder blue, porcelain, frosted mint and tea green. The other steps are
+     shades of slate and powder blue, for text and lines the five are too light to carry. */
+  --slate-grey: #738290;
+  --powder-blue: #a1b5d8;
+  --porcelain: #fffcf7;
+  --frosted-mint: #e4f0d0;
+  --tea-green: #c2d8b9;
+  --brand-950: #151c24;
+  --brand-900: #2a3542;
+  --brand-800: #3b4959;
+  --brand-700: #4c5c6d;
+  --brand-600: #5f7083;
+  --brand-500: var(--slate-grey);
+  --brand-400: #8aa1cb;
+  --brand-300: var(--powder-blue);
+  --brand-200: #c0cee6;
+  --brand-100: #dfe7f3;
+  --brand-50: #f5f8fc;
+
+  /* Surfaces */
+  --color-background: light-dark(var(--porcelain), #13171c);
+  --color-sidebar: light-dark(var(--frosted-mint), #0f1317);
+  --color-surface: light-dark(#ffffff, #191e24);
+  --color-surface-secondary: light-dark(#f8f6f0, #1f252c);
+  --color-surface-tertiary: light-dark(#edeee5, #272e37);
+  --color-surface-elevated: light-dark(#ffffff, #2a323b);
+  --color-scrim: light-dark(#2a354261, #05080ca8);
+
+  /* Text. Muted is a shade deeper than drawn, so it keeps 4.5:1 on hovered and selected rows. */
+  --color-text-primary: light-dark(#222b35, var(--porcelain));
+  --color-text-secondary: light-dark(#4c5c6d, #c0c9d2);
+  --color-text-muted: light-dark(#566472, #94a2b0);
+  --color-text-disabled: light-dark(#9da7b0, #667380);
+
+  /* Lines. The edge of a field reaches 3:1, because it is the only thing that shows the field. */
+  --color-border-subtle: light-dark(#edebe3, #262d35);
+  --color-border: light-dark(#e0dfd5, #343d47);
+  --color-border-strong: light-dark(#b3bcc2, #53606d);
+  --color-border-field: var(--slate-grey);
+  --color-margin-rule: light-dark(var(--powder-blue), #a1b5d880);
+
+  /* Brand, actions and selection */
+  --color-brand-primary: light-dark(#4c5c6d, var(--powder-blue));
+  --color-brand-bright: var(--powder-blue);
+  --color-brand-soft: light-dark(#dfe7f3, #2d3a4d);
+  --color-brand-panel: light-dark(var(--tea-green), #1f2a26);
+  --color-action-primary: var(--powder-blue);
+  --color-action-text: light-dark(#1b2530, #151c24);
+  --color-action-hover: light-dark(#8fa6ce, #c0cee6);
+  --color-action-pressed: light-dark(#7f98c4, #8aa1cb);
+  --color-selection: light-dark(var(--frosted-mint), #2b3a30);
+  --color-selection-text: light-dark(#334a26, #d3e6c9);
+  --color-side-selection: light-dark(var(--tea-green), #2b3a30);
+  --color-side-hover: light-dark(#d6e6c4, #1d242b);
+  --color-hover: light-dark(#f3f3ea, #222931);
+  --color-focus-ring: light-dark(var(--slate-grey), var(--powder-blue));
+
+  /* Meaning */
+  --color-success: light-dark(#3c6a2c, var(--tea-green));
+  --color-success-mark: light-dark(#6d9b5b, #9cc48c);
+  --color-success-surface: light-dark(#eef6e6, #1d2a20);
+  --color-warning: light-dark(#80500f, #efc98c);
+  --color-warning-mark: light-dark(#d09a3f, #dcae66);
+  --color-warning-surface: light-dark(#fff3dc, #2c2519);
+  --color-warning-highlight: light-dark(#fbdfa6, #66501f);
+  --color-warning-border: light-dark(#efd8a8, #514226);
+  --color-danger: light-dark(#ab3535, #f2a9a4);
+  --color-danger-hover: light-dark(#8b2626, #f9c4c0);
+  --color-danger-text: light-dark(#ffffff, #3a1010);
+  --color-danger-surface: light-dark(#fdf0ee, #311c1e);
+  --color-danger-border: light-dark(#ecbcb8, #683a3c);
+  --color-info: light-dark(#3f6a35, #bcd7b1);
+  --color-info-surface: light-dark(#f0f6e4, #1f2b22);
+
+  /* A row someone else has open */
+  --color-taken: light-dark(#8a5f8c, #d0aed2);
+
+  /* The scan. Paper stays paper in the dark, so its overlays do not change with the theme. */
+  --color-scan-well: light-dark(#e9ebe2, #0d1115);
+  --color-scan-veil: light-dark(#fffcf7ad, #13171ca8);
+  --color-lens: #5777b3;
+  --color-lens-fill: #a1b5d85c;
+  /* The slip of paper under the lens that shows what will be saved */
+  --color-echo: var(--powder-blue);
+  --color-echo-text: #1b2530;
+  --color-slip: var(--porcelain);
+  --color-slip-text: #4c5c6d;
+  --color-slip-edge: #b3bcc2;
+  --color-slip-danger: #b42318;
+  --color-slip-danger-edge: #e9b2ac;
+  --color-ink-shadow: #2a354259;
+  --color-pen: light-dark(#3b4959, #c0cee6);
+  --scan-dim: 1;
+
+  /* People, told apart by hue */
+  --person-1: light-dark(#dfe7f3, #2d3a4d);
+  --person-1-text: light-dark(#38517f, #c0cee6);
+  --person-2: light-dark(#cfe0bf, #333f26);
+  --person-2-text: light-dark(#35501f, #d8e8bd);
+  --person-3: light-dark(#fbe6cf, #4a3824);
+  --person-3-text: light-dark(#7d4d17, #f3d3ab);
+  --person-4: light-dark(#f3dfe4, #472f37);
+  --person-4-text: light-dark(#83405a, #ecc6d2);
+
+  /* Type */
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  /* What the scan says. This face keeps I, l, 1, O and 0 apart. */
+  --font-read: "Atkinson Hyperlegible Next Variable", Verdana, sans-serif;
+  /* Only for a page that has stopped to talk: signing in, an empty list, a finished queue. */
+  --font-editorial: "Newsreader Variable", Georgia, serif;
+  --text-display: clamp(34px, 3.4vw, 44px);
+  --text-title: 28px;
+  --text-section: 20px;
+  --text-subheading: 16px;
+  --text-reading: 15px;
+  --text-body: 14px;
+  --text-compact: 13px;
+  --text-meta: 12px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --leading-tight: 1.2;
+  --leading-body: 1.5;
+  --tracking-title: -0.03em;
+  --tracking-section: -0.018em;
+  --tracking-body: -0.006em;
+
+  /* Space, in fours */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+
+  /* Shape */
+  --radius-small: 6px;
+  --radius-control: 8px;
+  --radius-menu: 11px;
+  --radius-panel: 12px;
+  --radius-dialog: 16px;
+  --border-width: 1px;
+
+  /* Depth: 1 content, 2 raised controls, 3 menus, 4 dialogs */
+  --shadow-1: 0 1px 2px light-dark(#2a35420a, #0000003d);
+  --shadow-2:
+    0 1px 1px light-dark(#2a35420d, #00000047), 0 2px 6px -2px light-dark(#2a354214, #0000005c);
+  --shadow-3:
+    0 0 0 1px light-dark(#2a354214, #ffffff14), 0 6px 16px -4px light-dark(#2a354221, #0000007a),
+    0 18px 36px -16px light-dark(#2a354230, #000000a3);
+  --shadow-4:
+    0 0 0 1px light-dark(#2a354214, #ffffff17), 0 12px 28px -8px light-dark(#2a354229, #0000008f),
+    0 36px 72px -24px light-dark(#2a354247, #000000cc);
+  --shadow-action: inset 0 1px 0 light-dark(#ffffff2e, #ffffff66), var(--shadow-1);
+
+  /* Order of things that overlap. Dialogs and tooltips use the browser's top layer. */
+  --z-sticky: 3;
+  --z-bar: 20;
+  --z-side: 30;
+  --z-menu: 40;
+  --z-skip: 60;
+
+  /* Motion */
+  --time-press: 80ms;
+  --time-hover: 120ms;
+  --time-control: 160ms;
+  --time-menu: 170ms;
+  --time-panel: 220ms;
+  --time-dialog: 240ms;
+  --time-view: 260ms;
+  --time-finish: 520ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  /* Layout. Breakpoints cannot be tokens: 720 is a phone, 860 loses the sidebar, 1180 gains a
+     second column. */
+  --side-open: 244px;
+  --side-rail: 60px;
+  --margin-column: 104px;
+  --desk-margin: 64px;
+  --control-height: 36px;
+  --field-height: 38px;
+  --tabbar-height: 0px;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+/* A white page on a dark desk is hard to look at for hours, so the paper is lit a little less. */
+:root[data-theme="dark"] {
+  --scan-dim: 0.88;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --scan-dim: 0.88;
+  }
+}
+@media (max-width: 1180px) {
+  :root {
+    --margin-column: 76px;
+  }
+}
+@media (max-width: 720px) {
+  :root {
+    --margin-column: 0px;
+    --control-height: 44px;
+    --field-height: 44px;
+    --text-title: 25px;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --color-text-secondary: var(--color-text-primary);
+    --color-text-muted: light-dark(#3b4959, #dfe7f3);
+    --color-border: var(--color-border-field);
+  }
+}

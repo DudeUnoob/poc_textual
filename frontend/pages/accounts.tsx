@@ -1,5 +1,5 @@
-import { UserPlus } from "lucide-react";
-import { Alert, Menu, Post, Title, initials, useSession, type User } from "../components/ui";
+import { ChevronDown, UserPlus } from "lucide-react";
+import { Alert, Avatar, Menu, Post, Title, useSession, type User } from "../components/ui";
 export { getServerSideProps } from "../lib/server";
 type Props = {
   users: (User & { id: number; active: boolean })[];
@@ -14,7 +14,7 @@ const title = (role: string) => role[0].toUpperCase() + role.slice(1);
 export default function Accounts({ users, events, roles, temporary, notice, error }: Props) {
   const { user } = useSession();
   return (
-    <div className="narrow">
+    <>
       <Title>Accounts</Title>
       <div className="head">
         <div>
@@ -58,7 +58,7 @@ export default function Accounts({ users, events, roles, temporary, notice, erro
             admin = u.role === "admin";
           return (
             <li key={u.id} className={u.active ? "" : "off"}>
-              <span className="avatar">{initials(u.email)}</span>
+              <Avatar email={u.email} />
               <div>
                 <strong>
                   {u.email}
@@ -70,23 +70,46 @@ export default function Accounts({ users, events, roles, temporary, notice, erro
                   {u.must_change_password && " · Has a temporary password"}
                 </small>
               </div>
-              <Menu label={"Manage " + u.email} summary="Manage">
+              <Menu
+                label={"Manage " + u.email}
+                summary={
+                  <>
+                    Manage <ChevronDown />
+                  </>
+                }
+              >
                 <Post
                   to={url + "reset"}
-                  confirm={"Issue a new temporary password for " + u.email + "?"}
+                  confirm={{
+                    title: u.active ? "Reset this password?" : "Enable this account again?",
+                    body: u.email + " gets a temporary password, shown to you once.",
+                    action: u.active ? "Reset password" : "Enable account",
+                    safe: true,
+                  }}
                 >
                   <button>{u.active ? "Reset password" : "Re-enable with new password"}</button>
                 </Post>
                 <Post
                   to={url + (admin ? "demote" : "promote")}
-                  confirm={"Change the role of " + u.email + "?"}
+                  confirm={{
+                    title: admin ? "Make this admin a reviewer?" : "Make this reviewer an admin?",
+                    body: admin
+                      ? u.email + " can no longer manage accounts or approve releases."
+                      : u.email + " will be able to manage accounts and approve releases.",
+                    action: admin ? "Make reviewer" : "Make admin",
+                    safe: true,
+                  }}
                 >
                   <button>{admin ? "Make reviewer" : "Make admin"}</button>
                 </Post>
                 {u.active && (
                   <Post
                     to={url + "disable"}
-                    confirm={"Disable " + u.email + " and end all their sessions?"}
+                    confirm={{
+                      title: "Disable this account?",
+                      body: u.email + " is signed out everywhere. Their past decisions stay.",
+                      action: "Disable account",
+                    }}
                   >
                     <button className="danger">Disable</button>
                   </Post>
@@ -111,6 +134,6 @@ export default function Accounts({ users, events, roles, temporary, notice, erro
           <p>No changes yet.</p>
         )}
       </details>
-    </div>
+    </>
   );
 }

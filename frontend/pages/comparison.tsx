@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Back, Title } from "../components/ui";
+import { Crumbs, Title } from "../components/ui";
 import { Plate } from "../components/plate";
 import type { Batch, Draft, Run } from "../lib/types";
 export { getServerSideProps } from "../lib/server";
@@ -110,7 +110,7 @@ export default function Comparison({
   return (
     <>
       <Title>Compare model drafts</Title>
-      <Back batch={batch} />
+      <Crumbs batch={batch} />
       <div className="head">
         <div>
           <h1>{compared ? "Where the models differ" : "Compare model drafts"}</h1>

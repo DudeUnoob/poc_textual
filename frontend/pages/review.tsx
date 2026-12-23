@@ -4,20 +4,53 @@ import {
   Alert,
   Hidden,
   Live,
-  Progress,
   Title,
   Token,
+  useGuard,
   useSession,
   useStream,
 } from "../components/ui";
 import { Desk, ReadOnly, type Saving } from "../components/row";
 import { Plate } from "../components/plate";
 import { Refused } from "../components/refusal";
-import type { Busy, Screen } from "../lib/review";
+import { ask } from "../components/confirm";
+import type { Activity } from "../lib/types";
+import type { Busy, Screen, Sheet } from "../lib/review";
 export { getServerSideProps } from "../lib/server";
 
 type Fields = Record<string, string | number>;
 type ClaimButton = (label: string, fields?: Fields, primary?: boolean) => ReactNode;
+
+/** The page as ticks, one for each line. What is left shows without scrolling to it. */
+function PageTicks({ sheet, line, others }: { sheet: Sheet; line: number; others: Activity[] }) {
+  const taken = (n: number) => others.some((o) => o.line === n);
+  const states = sheet.rows.map((r) =>
+    r.line === line
+      ? "here"
+      : !r.open
+        ? "done"
+        : taken(r.line)
+          ? "taken"
+          : r.deferred
+            ? "later"
+            : "",
+  );
+  const count = (state: string) => states.filter((s) => s === state).length;
+  const label =
+    sheet.rows.filter((r) => !r.open).length +
+    " of " +
+    states.length +
+    " lines on this page are done" +
+    (count("later") ? ", " + count("later") + " set aside for later" : "") +
+    (count("taken") ? ", " + count("taken") + " open with someone else" : "");
+  return (
+    <span className="ticks" role="img" aria-label={label} title={label}>
+      {states.map((state, i) => (
+        <i key={sheet.rows[i].line} className={state} />
+      ))}
+    </span>
+  );
+}
 
 function Reserved({ screen: s, claim, left }: { screen: Busy; claim: ClaimButton; left: number }) {
   const back = <a href={"/batches/" + s.batch.id}>Back to {s.batch.name}</a>;
@@ -93,7 +126,7 @@ export default function Review(initial: Screen) {
   const [s, setScreen] = useState(initial),
     [saving, setSaving] = useState<Saving>("idle"),
     [error, setError] = useState(""),
-    [saved, setSaved] = useState<{ page: number; line: number }>();
+    [saved, setSaved] = useState<{ page: number; line: number; finished?: number }>();
   const { csrf, user } = useSession();
   const { data, status } = useStream(
     "/batches/" + s.batch.id + "/stream?since=" + encodeURIComponent(initial.since),
@@ -103,13 +136,7 @@ export default function Review(initial: Screen) {
   const onEdits = useCallback((edits: boolean) => {
     unsaved.current = edits;
   }, []);
-  useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => {
-      if (unsaved.current) e.preventDefault();
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, []);
+  useGuard(() => unsaved.current);
 
   /** Post a review form and return the answer, or nothing when signed out. */
   async function post(url: string, body: FormData) {
@@ -139,7 +166,15 @@ export default function Review(initial: Screen) {
 
   async function claimRow(fields: Fields) {
     if (saving !== "idle") return;
-    if (unsaved.current && !confirm("This row has changes you haven’t saved. Leave it anyway?"))
+    if (
+      unsaved.current &&
+      !(await ask({
+        title: "Leave this row without saving?",
+        body: "What you typed on it is lost.",
+        action: "Leave the row",
+        danger: true,
+      }))
+    )
       return;
     const body = new FormData();
     for (const [name, value] of Object.entries({
@@ -171,7 +206,13 @@ export default function Review(initial: Screen) {
       if (!result) return;
       if (!result.saved) return show(result);
       stage = "Saved, but the next row did not open. ";
-      setSaved({ page: s.page.id, line: s.line_number });
+      const later = [...form].some(([k, v]) => k.includes("resolution") && v === "deferred");
+      const last = !later && s.sheet.rows.every((r) => !r.open || r.line === s.line_number);
+      setSaved({
+        page: s.page.id,
+        line: s.line_number,
+        finished: last ? s.claim.page_number : undefined,
+      });
       const body = new FormData();
       for (const [name, value] of Object.entries({
         batch_id: s.batch.id,
@@ -226,17 +267,26 @@ export default function Review(initial: Screen) {
   const others = data.reserved.filter((r) => r.by !== user.email && r.page_id === page);
   const where = (
     <div className="where">
-      <a className="back" href={"/batches/" + s.batch.id}>
+      <a className="back" href={"/batches/" + s.batch.id} aria-label={s.batch.name}>
         <ArrowLeft />
         <span>{s.batch.name}</span>
       </a>
       {s.mode === "form" && (
         <>
           <h1>{"Page " + s.claim.page_number + " · Line " + s.line_number}</h1>
-          <span className="left" title={data.rows_done + " of " + data.rows_total + " rows done"}>
-            <Progress done={data.rows_done} total={data.rows_total} />
-            {data.rows_left} left
+          <PageTicks sheet={s.sheet} line={s.line_number} others={others} />
+          <span
+            className="left"
+            title={data.rows_done + " of " + data.rows_total + " rows in the batch are done"}
+          >
+            {data.rows_left + " left"}
           </span>
+          {saved?.finished && saved.page !== s.page.id && (
+            <span className="just-saved finished" key={"page" + saved.page} role="status">
+              <Check />
+              {"Page " + saved.finished + " finished"}
+            </span>
+          )}
           {saved && saved.page === s.page.id && saved.line !== s.line_number && (
             <span className="just-saved" key={saved.line} role="status">
               <Check />

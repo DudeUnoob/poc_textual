@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Alert, Back, Hidden, Post, Title, ranges, useSession } from "../components/ui";
+import { Check as Tick, TriangleAlert } from "lucide-react";
+import { Alert, Crumbs, Hidden, Post, Title, ranges, useSession } from "../components/ui";
 import { Plate } from "../components/plate";
 import type { Batch } from "../lib/types";
 export { getServerSideProps } from "../lib/server";
@@ -97,6 +98,9 @@ function Check({ p, url, report }: { p: PageCheck; url: string; report: Report }
   ].filter((fact): fact is string => !!fact);
   return (
     <li id={"page-" + p.page_id} className="page-check">
+      <span className={"step-mark " + (p.approved ? "done" : "look")} aria-hidden="true">
+        {p.approved ? <Tick /> : <TriangleAlert />}
+      </span>
       <div className="split">
         <h2>Page {p.number}</h2>
         <span className={"badge " + (p.approved ? "done" : "look")}>
@@ -248,9 +252,9 @@ export default function Coverage({ batch, report }: { batch: Batch; report: Repo
   const shown = report.pages.filter((p) => !onlyOpen || p.issues.length);
   const partly = report.added.filter((a) => a.filled < a.lines);
   return (
-    <div className="narrow">
+    <>
       <Title>Check rows and release</Title>
-      <Back batch={batch} />
+      <Crumbs batch={batch} />
       <div className="head">
         <div>
           <h1>Check rows and release</h1>
@@ -298,7 +302,12 @@ export default function Coverage({ batch, report }: { batch: Batch; report: Repo
           {clear && user.role === "admin" && (
             <Post
               to={url + "/exports"}
-              confirm="Approve this snapshot for release? Check that your research protocol has been met."
+              confirm={{
+                title: "Approve this release?",
+                body: "Check that your research protocol has been met. The approval is recorded under your name.",
+                action: "Approve and export",
+                safe: true,
+              }}
             >
               <Hidden values={{ mode: "approved", signature: report.signature }} />
               <button>Approve and export</button>
@@ -318,6 +327,6 @@ export default function Coverage({ batch, report }: { batch: Batch; report: Repo
           <h2>{report.pages.length ? "Every page is checked." : "Nothing has been read yet."}</h2>
         </section>
       )}
-    </div>
+    </>
   );
 }

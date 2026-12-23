@@ -1,6 +1,6 @@
 import { modelName } from "../lib/cells";
-import { useMemo, useState } from "react";
-import { Back, Title } from "../components/ui";
+import { useMemo, useState, type CSSProperties } from "react";
+import { Crumbs, Title } from "../components/ui";
 import { Reasons } from "../components/sureness";
 export { getServerSideProps } from "../lib/server";
 
@@ -68,7 +68,7 @@ export default function Policy({
   return (
     <div className="policy">
       <Title>How accurate are the readings?</Title>
-      <Back />
+      <Crumbs />
       <div className="head">
         <div>
           <h1>How accurate are the readings?</h1>
@@ -116,6 +116,7 @@ export default function Policy({
               min="50"
               max="100"
               value={threshold}
+              style={{ "--at": (threshold - 50) * 2 + "%" } as CSSProperties}
               onChange={(e) => setThreshold(+e.target.value)}
             />
           </label>
@@ -127,6 +128,7 @@ export default function Policy({
               max="100"
               step=".1"
               value={human}
+              style={{ "--at": (human - 90) * 10 + "%" } as CSSProperties}
               onChange={(e) => setHuman(+e.target.value)}
             />
           </label>
@@ -176,7 +178,7 @@ export default function Policy({
           <div key={label}>
             <dt>{label}</dt>
             <dd>{value}</dd>
-            <small>{detail}</small>
+            <dd className="detail">{detail}</dd>
           </div>
         ))}
       </dl>
@@ -192,7 +194,7 @@ export default function Policy({
             </select>
           </label>
         </div>
-        <div className="scroll">
+        <div className="scroll" role="region" aria-label="Where mistakes would remain" tabIndex={0}>
           <table>
             <thead>
               <tr>
@@ -204,8 +206,10 @@ export default function Policy({
                   "Skipped",
                   "Mistakes skipped",
                   "Right at the end",
-                ].map((h) => (
-                  <th key={h}>{h}</th>
+                ].map((h, i) => (
+                  <th key={h} className={i ? "num" : ""}>
+                    {h}
+                  </th>
                 ))}
               </tr>
             </thead>
@@ -214,13 +218,14 @@ export default function Policy({
                 const s = stats(selected.filter((c) => c[by] === key));
                 return (
                   <tr key={key}>
-                    <td>{key}</td>
-                    <td>{s.total}</td>
-                    <td>{pct(s.baseline)}</td>
-                    <td>{s.review}</td>
-                    <td>{s.n}</td>
-                    <td>{s.errors}</td>
-                    <td>{pct(s.projected)}</td>
+                    <th scope="row">{key}</th>
+                    {[s.total, pct(s.baseline), s.review, s.n, s.errors, pct(s.projected)].map(
+                      (value, i) => (
+                        <td key={i} className="num">
+                          {value}
+                        </td>
+                      ),
+                    )}
                   </tr>
                 );
               })}

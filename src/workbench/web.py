@@ -353,6 +353,16 @@ def dashboard(request: Request, tab: str = "mine", record: str = "", when: str =
     })
 
 
+@app.get("/jump")
+def jump():
+    """Every batch by name and place, for the command menu. Asked for only when somebody opens it."""
+    with SessionLocal() as session:
+        batches = session.scalars(select(Batch).order_by(Batch.id.desc()))
+        return JSONResponse({"batches": [
+            pick(b, "id", "name", "record_type", "when", "county", "state", "enumeration_district") for b in batches
+        ]}, headers=NO_STORE)
+
+
 async def _snapshot_events(request: Request, build):
     """Send ``build()`` (run in a worker thread) whenever it changes; keepalive when quiet.
 

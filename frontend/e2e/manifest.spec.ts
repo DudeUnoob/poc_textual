@@ -255,8 +255,9 @@ test("fill a range across covers, confirm in one step and delete the draft", asy
   await page.reload();
   await summary(page).click();
   await expect(numberBox(page, 65)).toHaveValue("64");
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Delete draft batch" }).click();
+  await expect(page.getByRole("alertdialog").getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.getByRole("button", { name: "Delete batch", exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   expect((await page.request.get(batchUrl("range"))).status()).toBe(404);
 });

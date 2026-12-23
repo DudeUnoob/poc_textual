@@ -1,9 +1,12 @@
 import { memo } from "react";
 import { Check, X } from "lucide-react";
-import { initials } from "./ui";
+import { Avatar } from "./ui";
 import type { Column, Sheet, SheetCell, SheetRow } from "../lib/review";
 import { said, type Cell, type Draft } from "../lib/cells";
 import type { Activity } from "../lib/types";
+
+/** The line column, up to and including the margin rule. The desk keeps the same margin. */
+const LINE = 68;
 
 type State = { kind: string; tag: string };
 
@@ -77,9 +80,7 @@ const Line = memo(function Line({
           {row.line}
         </a>
         {who ? (
-          <span className="avatar" title={who + " is on this line"}>
-            {initials(who)}
-          </span>
+          <Avatar email={who} note="is on this line" />
         ) : (
           !row.open && <Check aria-label="Finished" />
         )}
@@ -153,9 +154,9 @@ export function SheetTable({
   const names = sheet.columns.map((c) => c.name);
   const widths = columns.map((c) => width(sheet, c));
   return (
-    <table style={{ minWidth: widths.reduce((a, b) => a + b, 64) }}>
+    <table style={{ minWidth: widths.reduce((a, b) => a + b, LINE) }}>
       <colgroup>
-        <col style={{ width: 64 }} />
+        <col style={{ width: LINE }} />
         {columns.map((c, i) => (
           <col key={c.name} style={{ width: widths[i] }} />
         ))}

@@ -8,7 +8,7 @@ export function Plan({ layout }: { layout: Layout }) {
   const every = Math.max(1, Math.ceil(rows.length / 10));
   return (
     <svg className="plan" viewBox="0 0 84 56" aria-hidden="true">
-      <rect x=".5" y=".5" width="83" height="55" rx="3.5" fill="#fff" stroke="#d8d8d2" />
+      <rect className="sheet-of" x=".5" y=".5" width="83" height="55" rx="3.5" />
       {columns.map((c) => (
         <rect
           key={c.id}
@@ -16,7 +16,7 @@ export function Plan({ layout }: { layout: Layout }) {
           y={top - 4}
           width={Math.max(0.5, (c.right - c.left) * 76 - 0.6)}
           height="4"
-          fill={isNamed(c) ? "#1662dd" : "#e8e8e3"}
+          className={isNamed(c) ? "is-named" : "not-named"}
         />
       ))}
       <path
@@ -26,12 +26,12 @@ export function Plan({ layout }: { layout: Layout }) {
             .map((r) => `M4 ${6 + r.top * 44}h76`)
             .join("") + `M4 ${bottom}h76`
         }
-        stroke="#e8e8e4"
+        className="ruled"
         strokeWidth=".6"
       />
       <path
         d={columns.map((c) => `M${4 + c.right * 76} ${top}V${bottom}`).join("")}
-        stroke="#d8d8d2"
+        className="ruled col"
         strokeWidth=".6"
       />
     </svg>

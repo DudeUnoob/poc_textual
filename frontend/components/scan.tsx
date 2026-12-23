@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -14,6 +14,7 @@ import {
 import { Menu } from "./ui";
 import { Finder } from "./finder";
 import type { Span } from "../lib/review";
+import { setPref } from "../lib/prefs";
 import {
   calm,
   interpolate,
@@ -25,14 +26,20 @@ import {
   type Point,
 } from "../lib/scan";
 
+/** What stands in the cell now, written under the ink so the eye never leaves the line. */
+export type Echo = { text: string; kind: "value" | "blank" | "unread" | "changed" };
+
 type Props = {
   batch: number;
   page: number;
   line: number;
   maxLine: number;
+  /** The lines known to be on this page. A neighbour is only named when it is one of them. */
+  lines?: number[];
   /** The column being read, and where it sits across the strip. */
   field?: string;
   span?: Span;
+  echo?: Echo;
   /** The line to have ready next. */
   upcoming?: number;
   layoutVersion?: number;
@@ -56,14 +63,65 @@ const placed: Record<string, [string, string]> = {
   estimate: ["Estimated position", "The ruled lines were not found, so this is a guess."],
 };
 
-/** The row on the scan, full width, with a highlighter that moves to the field being read. */
+const SMALLEST = 96,
+  LARGEST = 460;
+
+/** Drag, or use the arrow keys, to give the handwriting more room. A double click puts it back. */
+function Splitter({ height }: { height: number }) {
+  const from = useRef<{ y: number; height: number } | null>(null);
+  const [moving, move] = useState(false);
+  // The paper above, with its scroll bar.
+  const now = (el: Element) => (el.previousElementSibling as HTMLElement).offsetHeight;
+  const set = (to: number) =>
+    setPref("strip", String(Math.round(Math.max(SMALLEST, Math.min(LARGEST, to)))));
+  return (
+    <div
+      className="splitter"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Height of the scan"
+      aria-valuemin={SMALLEST}
+      aria-valuemax={LARGEST}
+      aria-valuenow={Math.round(height)}
+      tabIndex={0}
+      data-moving={moving || undefined}
+      onPointerDown={(e) => {
+        if (e.button) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        from.current = { y: e.clientY, height: now(e.currentTarget) };
+        move(true);
+      }}
+      onPointerMove={(e) => {
+        if (from.current) set(from.current.height + e.clientY - from.current.y);
+      }}
+      onLostPointerCapture={() => {
+        from.current = null;
+        move(false);
+      }}
+      onDoubleClick={() => setPref("strip", null)}
+      onKeyDown={(e) => {
+        const by = { ArrowUp: -16, ArrowDown: 16, PageUp: -64, PageDown: 64 }[e.key];
+        if (by) set(now(e.currentTarget) + by);
+        else if (e.key === "Home") set(SMALLEST);
+        else if (e.key === "End") set(LARGEST);
+        else return;
+        e.preventDefault();
+      }}
+    />
+  );
+}
+
+/** The row on the scan, full width, under a rule that moves to the field being read. */
 export function Scan({
   batch,
   page,
   line,
   maxLine,
+  lines = [],
   field,
   span,
+  echo,
   upcoming,
   layoutVersion,
   runId,
@@ -106,6 +164,20 @@ export function Scan({
   }
   const url = address(line, true);
   const { strip, ready } = useStrip(url);
+  // The strip holds the line above and the line below, so the next strip starts one line down and
+  // slides up under the rule. The ink never jumps.
+  const photo = useRef<HTMLImageElement>(null);
+  const last = useRef({ page, line });
+  useLayoutEffect(() => {
+    const by = page === last.current.page ? Math.sign(line - last.current.line) : 0;
+    if (!strip || !ready) return;
+    last.current = { page, line };
+    if (!by || calm()) return;
+    photo.current?.animate([{ transform: `translateY(${by * 33.4}%)` }, { transform: "none" }], {
+      duration: 260,
+      easing: "cubic-bezier(0.2, 0, 0, 1)",
+    });
+  }, [strip, ready, line, page]);
   const following = upcoming ? address(upcoming, false) : "";
   useEffect(() => {
     if (ready && following) loadStrip(following).catch(() => {});
@@ -142,6 +214,7 @@ export function Scan({
 
   const guide = interpolate(guides, line);
   const adjusted = !!offset || !!center;
+  const placedRow = !adjusted && !!strip && strip.mode !== "estimate";
   const [status, why] = !ready
     ? ["Finding the row…", ""]
     : !strip
@@ -156,7 +229,7 @@ export function Scan({
       <span
         className={"scan-status" + (strip?.mode === "estimate" && !guide ? " guess" : "")}
         aria-live="polite"
-        title={why}
+        title={why || undefined}
       >
         {status}
       </span>
@@ -226,7 +299,7 @@ export function Scan({
         <LocateFixed />
         Find on scan
       </button>
-      <Menu label="More scan tools" summary={<Ellipsis />}>
+      <Menu label="More scan tools" tip="More scan tools" summary={<Ellipsis />}>
         <button type="button" aria-pressed={clear} onClick={() => setClear(!clear)}>
           <Rows3 />
           {clear ? "Dim the rows around it" : "Show the rows around it"}
@@ -249,58 +322,82 @@ export function Scan({
         {children}
         {tools}
       </div>
-      <div
-        ref={viewport}
-        className="strip"
-        tabIndex={0}
-        aria-label="Scroll across the row"
-        aria-busy={!ready}
-        onWheel={() => (byHand.current = true)}
-        onTouchMove={() => (byHand.current = true)}
-        onKeyDown={() => (byHand.current = true)}
-        onScroll={scrolled}
-        onPointerDown={(e) => {
-          byHand.current = true;
-          if (e.pointerType !== "mouse" || e.button || e.target === e.currentTarget) return;
-          drag.current = { x: e.clientX, left: e.currentTarget.scrollLeft };
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          if (drag.current)
-            e.currentTarget.scrollLeft = drag.current.left + drag.current.x - e.clientX;
-        }}
-        onPointerUp={() => (drag.current = null)}
-        onPointerCancel={() => (drag.current = null)}
-      >
-        {strip ? (
-          <div
-            className={"band" + (clear ? " clear" : "") + (ready ? "" : " leaving")}
-            style={width ? { width, height: width / ratio } : undefined}
-          >
-            <img
-              draggable={false}
-              onLoad={(e) => setRatio(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
-              src={strip.src}
-              alt={"Complete row " + line}
-            />
-            {span && (
-              <i
-                className="lens"
-                style={{ left: span[0] * 100 + "%", width: (span[1] - span[0]) * 100 + "%" }}
+      <div className="paper">
+        <div className="gutter" aria-hidden="true">
+          {placedRow && lines.includes(line - 1) && <span>{line - 1}</span>}
+          <b>{line}</b>
+          {placedRow && lines.includes(line + 1) && <span>{line + 1}</span>}
+        </div>
+        <div
+          ref={viewport}
+          className="strip"
+          tabIndex={0}
+          aria-label="Scroll across the row"
+          aria-busy={!ready}
+          onWheel={() => (byHand.current = true)}
+          onTouchMove={() => (byHand.current = true)}
+          onKeyDown={() => (byHand.current = true)}
+          onScroll={scrolled}
+          onPointerDown={(e) => {
+            byHand.current = true;
+            if (e.pointerType !== "mouse" || e.button || e.target === e.currentTarget) return;
+            drag.current = { x: e.clientX, left: e.currentTarget.scrollLeft };
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            if (drag.current)
+              e.currentTarget.scrollLeft = drag.current.left + drag.current.x - e.clientX;
+          }}
+          onPointerUp={() => (drag.current = null)}
+          onPointerCancel={() => (drag.current = null)}
+        >
+          {strip ? (
+            <div
+              className={"band" + (clear ? " clear" : "") + (ready ? "" : " leaving")}
+              style={width ? { width, height: width / ratio } : undefined}
+              data-ready={ratio > 0 || undefined}
+            >
+              <img
+                ref={photo}
+                draggable={false}
+                onLoad={(e) =>
+                  setRatio(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)
+                }
+                src={strip.src}
+                alt={"Complete row " + line}
               />
-            )}
-          </div>
-        ) : (
-          <p className="strip-message">
-            {ready
-              ? "This row could not be found. Choose Find on scan and click it."
-              : "Finding the row on the scan…"}
-          </p>
-        )}
-        <noscript>
-          <img src={url} alt={"Line " + line + " in the middle of three rows"} />
-        </noscript>
+              {span && (
+                <i
+                  className="lens"
+                  style={{ left: span[0] * 100 + "%", width: (span[1] - span[0]) * 100 + "%" }}
+                />
+              )}
+              {span && echo && (
+                <span
+                  className="echo"
+                  data-kind={echo.kind}
+                  aria-hidden="true"
+                  style={{
+                    left: span[0] * 100 + "%",
+                  }}
+                >
+                  {echo.text}
+                </span>
+              )}
+            </div>
+          ) : (
+            <p className="strip-message">
+              {ready
+                ? "This row could not be found. Choose Find on scan and click it."
+                : "Finding the row on the scan…"}
+            </p>
+          )}
+          <noscript>
+            <img src={url} alt={"Line " + line + " in the middle of three rows"} />
+          </noscript>
+        </div>
       </div>
+      <Splitter height={box.height} />
       <Finder
         dialog={dialog}
         image={base + "/image"}

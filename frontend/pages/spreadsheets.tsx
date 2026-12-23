@@ -2,6 +2,7 @@ import { useState } from "react";
 import { FileSpreadsheet, FileUp } from "lucide-react";
 import { Alert, Title, useSession } from "../components/ui";
 import { BookEditor, type Batch } from "../components/book";
+import { ask } from "../components/confirm";
 import { send } from "../lib/send";
 import type { Book } from "../lib/workbook";
 export { getServerSideProps } from "../lib/server";
@@ -19,7 +20,12 @@ export default function Spreadsheets({ fields, batches }: { fields: string[]; ba
     if (!file || busy) return;
     if (
       open &&
-      !window.confirm("Close this sheet? Names and notes you haven’t downloaded are lost.")
+      !(await ask({
+        title: "Close this sheet?",
+        body: "Names and notes you haven’t downloaded are lost.",
+        action: "Close the sheet",
+        danger: true,
+      }))
     )
       return;
     setBusy(true);
