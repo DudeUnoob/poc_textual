@@ -15,8 +15,8 @@ from bs4 import BeautifulSoup
 def main():
     with tempfile.TemporaryDirectory(prefix="census-ui-") as directory:
         os.environ.update(WORKBENCH_DATA_DIR=directory, CENSUS_PROVIDER="gemini",
-                          PORTKEY_API_KEY="test-only", PORTKEY_MODEL="@offline/gpt-6.3-astra",
-                          PORTKEY_COMPARISON_MODEL="@offline/claude-opus-5-6",
+                          PORTKEY_API_KEY="test-only", PORTKEY_MODEL="@offline/claude-opus-5-6",
+                          PORTKEY_COMPARISON_MODEL="@offline/gpt-6.3-astra",
                           WORKBENCH_DATABASE_URL=f"sqlite:///{Path(directory).as_posix()}/ui.db",
                           WORKBENCH_COOKIE_SECURE="0")
         from conftest import ROOT, add_ready_user

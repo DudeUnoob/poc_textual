@@ -11,8 +11,8 @@ Copy `.env.example` to `.env` and configure your own Portkey API key and two
 catalog model routes:
 
 ```
-PORTKEY_MODEL=@your_openai_catalog/gpt-6.3-astra
-PORTKEY_COMPARISON_MODEL=@your_anthropic_catalog/claude-opus-5-6
+PORTKEY_MODEL=@your_anthropic_catalog/claude-opus-5-6
+PORTKEY_COMPARISON_MODEL=@your_openai_catalog/gpt-6.3-astra
 ```
 
 Start the web app and single checkpointing worker:
@@ -175,7 +175,7 @@ Provider configuration is shared across web, worker, extractor and benchmark.
 The extractor also accepts an explicit catalog model:
 
 ```
-python src/extract.py IMAGE_PATH 1950 OUTPUT_JSON @your_openai_catalog/gpt-6.3-astra
+python src/extract.py IMAGE_PATH 1950 OUTPUT_JSON @your_anthropic_catalog/claude-opus-5-6
 ```
 
 Set `CENSUS_PROVIDER=gemini` and `GEMINI_API_KEY` only for the legacy extraction

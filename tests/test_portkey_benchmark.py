@@ -82,7 +82,7 @@ def test_portkey_request_uses_modern_openai_token_parameter(tmp_path,monkeypatch
     from PIL import Image
     path=tmp_path/'scan.jpg';Image.new('RGB',(20,20),'white').save(path)
     def fake(endpoint,payload):
-        assert payload['max_completion_tokens']==16000
+        assert payload['max_completion_tokens']==32000
         assert 'max_tokens' not in payload
         return {'choices':[{'finish_reason':'stop','message':{'content':'{"records":[{"values":{"Line Number":1,"Surname":"Jones"},"confidence":{"Surname":"high"}}]}'}}]},{}
     monkeypatch.setattr(portkey_extract,'request_json',fake)
