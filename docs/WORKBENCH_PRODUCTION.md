@@ -28,6 +28,22 @@ changes first. For cloud recovery restore RDS to an isolated instance and
 verify its recorded S3 versions before switching. Preserve referenced S3
 versions throughout the recovery window.
 
+## Upgrade the schema
+
+The app starts only when the database is at the revision its code expects. A merge
+to `main` deploys, so upgrade the schema just before you merge a release that adds
+a revision.
+
+1. From the new code, run `python -m workbench.postgres` as the role that owns the
+   tables. `wb_app` cannot change them.
+2. Merge. The previous release keeps working on the upgraded schema until the deploy
+   replaces it, but it refuses to restart.
+3. If the deploy fails, its rollback restarts the previous release, which then refuses
+   to start. As the owner, set `alembic_version.version_num` in the `workbench` schema
+   back to the previous revision and restart the service. For `0002_record_types` the
+   previous revision is `0001_workbench`. The added columns can stay, and a later
+   upgrade accepts them.
+
 ## Import an isolated copy
 
 Use a consolidated SQLite snapshot with the original container paths.
