@@ -9,7 +9,7 @@ What every page shares: the command menu, the theme, the shortcuts, the scan str
 - `shortcuts` lists every key and turns the single-key ones off.
 - `strip` shows the value that will be saved under the handwriting, and keeps its height between rows.
 - `confirm` asks before deleting a batch, replacing column names or leaving a changed row. A note alone counts as a change.
-- `leave` is the browser's own question before it drops typed names, corrections or a changed row.
+- `leave` asks before typed names, corrections or a changed row are dropped.
 - `phone-places` puts the main pages in the account menu on the review desk and the layout editor, which have no tab bar.
 
 ## How to get to it (user POV)
@@ -24,7 +24,7 @@ What every page shares: the command menu, the theme, the shortcuts, the scan str
 
 - Run `interface.spec.ts`. It opens the batch and then line 3 from the command menu, sets Dark and reloads, turns off the single-key shortcuts, changes the strip's height, and checks that `Cancel` keeps a typed surname. It also runs a menu command with Control+Enter and checks that the row was not saved, sets a cell aside and checks that the page is not called finished, and opens the main pages from a row on a phone with and without JavaScript.
 - The confirm dialog is `role="alertdialog"`. Click its button by name, such as `Delete batch`.
-- The question before leaving a page is a browser dialog. Answer it in a `dialog` handler, because the click waits for the answer. `spreadsheets.spec.ts` shows how.
+- The question before leaving for another page is the same `alertdialog`. Signing out, reloading and closing ask with a browser dialog instead. Answer that in a `dialog` handler, because the click waits for the answer. `spreadsheets.spec.ts` shows how.
 
 ## Gotchas
 

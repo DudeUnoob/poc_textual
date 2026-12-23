@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Hidden, Menu, Token, useSession } from "./ui";
 import { openKeys, useCommands, useKeysList, type Keys } from "./command";
+import { isAway } from "../lib/nav";
 import { useLease, type Change, type Edit, type View } from "../lib/review";
 import {
   changedBy,
@@ -420,7 +421,7 @@ export function Desk({
   const keys = useRef<(e: KeyboardEvent) => void>(undefined);
   keys.current = (e) => {
     // The command menu closes before this runs, so a key it used is marked rather than guessed.
-    if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
+    if (e.defaultPrevented || e.isComposing || isAway()) return;
     const command = e.ctrlKey || e.metaKey;
     if (command && e.key === "Enter") {
       e.preventDefault();

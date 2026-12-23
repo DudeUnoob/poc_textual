@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -22,6 +23,7 @@ import {
 import { Alert, Menu, useGuard, useSession } from "./ui";
 import { GridScan } from "./gridscan";
 import { Plan } from "./plan";
+import { useHere } from "../lib/nav";
 import { send } from "../lib/send";
 import {
   cellKey,
@@ -171,7 +173,7 @@ export function GridEditor({
   const [notice, setNotice] = useState("");
   const [flash, setFlash] = useState("");
   const list = useRef<HTMLOListElement>(null);
-  const leaving = useRef(false);
+  const here = useHere();
 
   const { layout, templateId, templateVersion } = draft;
   const { rows, columns, cells } = layout;
@@ -189,7 +191,7 @@ export function GridEditor({
   const hint = doc.suggestions?.[rows[row].label]?.[columns[col].field];
   const said = cells[cellKey(rows[row], columns[col])] ?? "";
 
-  useGuard(() => dirty && !leaving.current);
+  useGuard(() => dirty);
 
   function remember() {
     setHistory((h) => [...h.slice(-39), draft]);
@@ -265,18 +267,19 @@ export function GridEditor({
         templateVersion,
         saveTemplate,
       });
-      setDoc(result.document);
-      setDraft(result.document);
+      if (!here()) return;
+      // Drawn now, so the way to the next page finds nothing unsaved.
+      flushSync(() => {
+        setDoc(result.document);
+        setDraft(result.document);
+      });
       setTemplates(result.templates);
       setHistory([]);
       setDiffers(null);
       setName("");
       window.history.replaceState(window.history.state, "", result.document.url);
       setFlash(saveTemplate ? "Page and template saved." : "Page layout saved.");
-      if (go) {
-        leaving.current = true;
-        location.assign(go);
-      }
+      if (go) location.assign(go);
     } catch (e) {
       setError((e as Error).message);
     } finally {

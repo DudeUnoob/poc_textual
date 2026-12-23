@@ -433,7 +433,8 @@ export default function Dashboard({
       .sort((a, b) => (b.last_active_at || "").localeCompare(a.last_active_at || ""));
   const [query, find] = useState("");
   // The search stays in the address, so Back returns to the same short list.
-  useEffect(() => find(new URLSearchParams(location.search).get("q") ?? ""), []);
+  const { visit } = useSession();
+  useEffect(() => find(new URLSearchParams(location.search).get("q") ?? ""), [visit]);
   function setQuery(q: string) {
     find(q);
     const url = new URL(location.href);
@@ -493,9 +494,11 @@ export default function Dashboard({
     },
   ]);
   // One address for each kind and period, so the menu, the filter and a shared link agree.
-  const address = (to: Partial<Record<"tab" | "record" | "when", string>>) =>
+  const address = (to: Partial<Record<"tab" | "record" | "when" | "q", string>>) =>
     "/?" +
-    new URLSearchParams(Object.entries({ tab, record, when, ...to }).filter(([, value]) => value));
+    new URLSearchParams(
+      Object.entries({ tab, record, when, q: query, ...to }).filter(([, value]) => value),
+    );
   const types = [...new Set(data.batches.map((b) => b.record_type))].sort();
   const periods = (type: string) =>
     [...new Set(data.batches.filter((b) => b.record_type === type).map((b) => b.when))]
@@ -589,7 +592,7 @@ export default function Dashboard({
               <Plate scene="lost" />
               <h2>No batch matches that.</h2>
               <p>Search looks at names, places, years, kinds of record and batch numbers.</p>
-              <a className="button secondary" href={address({ record: "", when: "" })}>
+              <a className="button secondary" href={address({ record: "", when: "", q: "" })}>
                 Clear filters
               </a>
             </section>

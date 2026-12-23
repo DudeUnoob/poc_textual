@@ -84,6 +84,10 @@ create records.
 - Keep what reviewers asked for: the strip snaps to the field, the page reads as a
   spreadsheet in the cleaned workbook's column order, a correct row takes one key press,
   and choices nobody has to make stay folded away.
+- Pages open in place. Write ordinary links, `location.assign` and GET forms, and `lib/nav.tsx`
+  does the rest. A new page needs its address in `places` and its screen in `screens`, both in
+  `frontend/lib/views.ts`. Read "Moving between pages" in `docs/DESIGN_SYSTEM.md` before you
+  copy props into state or save without leaving the page.
 - Touch targets are 44 px on phones, text contrast is at least 4.5:1, and every flow works
   from the keyboard and with reduced motion.
 

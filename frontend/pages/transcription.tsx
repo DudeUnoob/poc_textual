@@ -5,6 +5,7 @@ import { Plate } from "../components/plate";
 import { ask } from "../components/confirm";
 import { useKeysList } from "../components/command";
 import { modelName } from "../lib/cells";
+import { isAway, useHere } from "../lib/nav";
 import { send } from "../lib/send";
 export { getServerSideProps } from "../lib/server";
 
@@ -195,6 +196,7 @@ function Launch({
 
 export default function Transcription(p: Props) {
   const { csrf } = useSession();
+  const here = useHere();
   const base = "/transcriptions/" + p.sourceId + "/" + p.version;
   const [run, setRun] = useState(p.run);
   const [cells, setCells] = useState<Cell[]>([]);
@@ -259,6 +261,7 @@ export default function Transcription(p: Props) {
         models: p.models,
         resume: run?.status === "failed",
       });
+      if (!here()) return;
       if (next.status !== "running") location.reload();
       setRun(next);
       setCells([]);
@@ -321,7 +324,7 @@ export default function Transcription(p: Props) {
   has.current = readings;
   useEffect(() => {
     function press(e: KeyboardEvent) {
-      if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || isAway()) return;
       if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select")) return;
       const i = ["1", "2"].indexOf(e.key);
       if (i >= 0 && has.current[i]) void keys.current(i ? "second" : "primary");

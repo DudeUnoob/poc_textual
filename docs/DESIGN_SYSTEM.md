@@ -73,6 +73,31 @@ All four are bundled. Nothing loads from a font service. Sizes run from `--text-
 Presses take 80 ms, hovers 120, controls 160, menus 170, panels 220, dialogs 240. Nothing waits for
 an animation to end. With reduced motion, things change place at once.
 
+## Moving between pages
+
+A click changes the page at once. Nobody should see a page load twice.
+
+- The browser reports every link, `location.assign`, GET form and Back button to one listener in
+  `lib/nav.tsx`. It asks the server for the page as data and draws it. A form that posts, a download
+  and an address missing from `places` load as documents, and so does everything in a browser
+  without the Navigation API (before Chrome 102, Safari 26.2 and Firefox 147) or without JavaScript.
+- `places` in `lib/views.ts` lists the addresses. An ordinary page is shown from memory and read
+  again behind it when it is older than 15 seconds. An `exact` page has forms that act on what it
+  shows, so it is never shown old and never changes under the reviewer. A `once` page is read on
+  every visit, because a row is reserved or a version is edited there. A `hold` page stays open
+  behind the others.
+- `from` names what the address alone decides, such as the batch filters. Changing only that asks
+  the server for nothing.
+- The links inside a `<nav>` are loaded while the page is quiet, so put tabs in one.
+- Give a page the kind `exact` if it copies props into state or sends back a version, a count or a
+  signature it was given.
+- Wrap a save that stays on the page in `untilSaved()`. `send` does it for you.
+- After an `await`, check `useHere()` before you change the address. The reviewer may have moved on.
+- Check `isAway()` before a shortcut acts on the page. Once somebody has agreed to leave, the old page
+  takes no more typing or saving while the next one loads.
+- Tabs share one sign-in. When somebody else signs in, every tab forgets the pages it remembers and
+  asks the server before it shows one again.
+
 ## Components
 
 | Component | File | Notes |
@@ -81,7 +106,7 @@ an animation to end. With reduced motion, things change place at once.
 | Command menu and shortcuts sheet | `components/command.tsx` | `useCommands` adds a page's own commands, `useKeysList` its keys |
 | Confirm dialog | `components/confirm.tsx` | `await ask({ title, body, action, danger })`. Cancel has the focus |
 | Tooltip | `components/tips.tsx` | Give the element a `title`, and `data-keys` for a shortcut. Without JavaScript the browser shows the title |
-| Unsaved work | `useGuard` in `components/ui.tsx` | Call it on any screen that holds typed work, so leaving asks first |
+| Unsaved work | `useGuard` in `components/ui.tsx` | Call it on any screen that holds typed work, so leaving asks first, in place or not |
 | Form, menu, avatar, breadcrumb, alert, progress | `components/ui.tsx` | `Post confirm={…}` asks before it sends |
 | Scan strip, lens, height handle | `components/scan.tsx` | |
 | Empty and error drawings | `components/plate.tsx` | |

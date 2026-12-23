@@ -77,6 +77,8 @@ def main():
         manifest_batches["household"] = _named_batch(scan, "Household numbers", [HOUSEHOLD])
         manifest_batches["interface"] = _named_batch(scan, "Interface checks", [HOUSEHOLD])
         manifest_batches["handover"] = _named_batch(scan, "Handover", [HOUSEHOLD[:1], HOUSEHOLD[3:]])
+        manifest_batches["moves"] = _named_batch(scan, "Moving around", [HOUSEHOLD])
+        manifest_batches["kept"] = _manifest_batch()
         try:
             asyncio.run(run_browser(ROOT, uploads, manifest_batches))
         finally:

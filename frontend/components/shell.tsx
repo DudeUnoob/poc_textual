@@ -158,6 +158,7 @@ function Theme() {
 
 function SideToggle() {
   const [open, setOpen] = useState<boolean>();
+  const { visit } = useSession();
   useEffect(() => {
     const read = () => setOpen(sideIsOpen());
     read();
@@ -165,7 +166,8 @@ function SideToggle() {
     const watch = new MutationObserver(read);
     watch.observe(document.documentElement, { attributeFilter: ["data-side", "data-side-wide"] });
     return () => watch.disconnect();
-  }, []);
+    // Some pages keep a sidebar state of their own.
+  }, [visit]);
   const name = open === false ? "Show the sidebar" : "Hide the sidebar";
   return (
     <button

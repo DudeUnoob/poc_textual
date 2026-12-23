@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { ListOrdered } from "lucide-react";
 import { Alert, Hidden, Post, Token } from "./ui";
 import type { Batch, Page } from "../lib/types";
+import { untilSaved } from "../lib/views";
 export type ManifestProps = {
   batch: Batch;
   pages: Page[];
@@ -161,7 +162,7 @@ export function Manifest({
     try {
       let response: Response;
       try {
-        response = await fetch(form.action, {
+        const answer = fetch(form.action, {
           method: "POST",
           credentials: "same-origin",
           headers: {
@@ -170,6 +171,7 @@ export function Manifest({
           },
           body,
         });
+        response = await untilSaved(answer);
       } catch {
         showError(page.id, UNVERIFIED);
         return;

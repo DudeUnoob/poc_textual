@@ -38,6 +38,7 @@ class Renderer:
                 if not (FRONTEND / ".next" / "BUILD_ID").exists():
                     raise RuntimeError("Build the workbench first with npm ci --prefix frontend and npm run build --prefix frontend")
                 self.key = secrets.token_urlsafe(32)
+                self.build = (FRONTEND / ".next" / "BUILD_ID").read_text().strip()
                 env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME") if k in os.environ}
                 env.update(NODE_ENV="production", NEXT_TELEMETRY_DISABLED="1", RENDER_KEY=self.key)
                 proc = subprocess.Popen(
@@ -135,11 +136,18 @@ def render(request: Request, route: str, context: dict, status_code: int = 200):
         **context, "csrf": request.state.csrf_token,
         "user": pick(user, "email", "role", "must_change_password") if user else None,
         "collections": collections() if user and not wants_json(request) else [],
+        # Only the answer to a plain request may be shown again from the browser's memory.
+        "read": request.method == "GET" and status_code == 200,
     }, custom_encoder={
         Batch: _batch,
         ExtractionRun: _run, Page: _page, FieldCandidate: _draft,
     })
     payload = JSONResponse(data, status_code=status_code, headers=NO_STORE)
     if wants_json(request):
+        return payload
+    if request.headers.get("x-workbench-view"):
+        # A page that is already open draws the next one itself. The build says whether it still can.
+        renderer.start()
+        payload.headers["X-Workbench-View"] = f"{renderer.build}/{route}"
         return payload
     return HTMLResponse(renderer.html(route, payload.body), status_code=status_code, headers=NO_STORE)

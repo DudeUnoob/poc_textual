@@ -4,6 +4,7 @@ import { Alert, Title, useSession } from "../components/ui";
 import { GridEditor } from "../components/grid";
 import { Plan } from "../components/plan";
 import { sizeOf, versionOf, type Doc, type Link, type Template } from "../lib/grid";
+import { useHere } from "../lib/nav";
 import { send } from "../lib/send";
 export { getServerSideProps } from "../lib/server";
 
@@ -25,6 +26,7 @@ function Library({ documents, templates, years }: Props) {
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
   const [error, setError] = useState("");
+  const here = useHere();
   async function upload(file?: File) {
     if (!file || busy) return;
     if (file.size > MAX_MB * 1024 * 1024) {
@@ -37,7 +39,8 @@ function Library({ documents, templates, years }: Props) {
       const body = new FormData();
       body.append("file", file);
       if (year) body.append("census_year", year);
-      location.assign((await send<{ url: string }>("/layouts/upload", csrf, body)).url);
+      const { url } = await send<{ url: string }>("/layouts/upload", csrf, body);
+      if (here()) location.assign(url);
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);

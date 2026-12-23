@@ -16,6 +16,8 @@ import { Refused } from "../components/refusal";
 import { ask } from "../components/confirm";
 import type { Activity } from "../lib/types";
 import type { Busy, Screen, Sheet } from "../lib/review";
+import { useHere } from "../lib/nav";
+import { untilSaved } from "../lib/views";
 export { getServerSideProps } from "../lib/server";
 
 type Fields = Record<string, string | number>;
@@ -137,15 +139,18 @@ export default function Review(initial: Screen) {
     unsaved.current = edits;
   }, []);
   useGuard(() => unsaved.current);
+  const here = useHere();
 
   /** Post a review form and return the answer, or nothing when signed out. */
   async function post(url: string, body: FormData) {
-    const response = await fetch(url, {
+    const answer = fetch(url, {
       method: "POST",
       body,
       headers: { Accept: "application/json", "X-CSRF-Token": csrf },
     });
+    const response = await untilSaved(answer);
     if (response.status === 401) {
+      if (!here()) return;
       unsaved.current = false;
       location.assign("/login");
       return;
@@ -155,6 +160,8 @@ export default function Review(initial: Screen) {
     return result;
   }
   function show(screen: Screen) {
+    // The answer came after the reviewer went to another page, whose address is not ours to change.
+    if (!here()) return;
     unsaved.current = false;
     setScreen(screen);
     if (screen.mode === "form") history.replaceState(history.state, "", screen.row_url);
@@ -203,7 +210,7 @@ export default function Review(initial: Screen) {
     let stage = "Not saved. ";
     try {
       const result = await post(action, form);
-      if (!result) return;
+      if (!result || !here()) return;
       if (!result.saved) return show(result);
       stage = "Saved, but the next row did not open. ";
       const later = [...form].some(([k, v]) => k.includes("resolution") && v === "deferred");

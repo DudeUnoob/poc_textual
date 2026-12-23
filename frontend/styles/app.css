@@ -244,6 +244,25 @@ button:is(.secondary, .plain, .danger:not(.solid))[data-pending]::after {
   border-color: var(--color-text-secondary);
   border-right-color: transparent;
 }
+/* A page that is not here yet. It shows only when the wait is long enough to notice. */
+html[data-busy]::before {
+  content: "";
+  position: fixed;
+  z-index: 100;
+  inset: 0 0 auto;
+  height: 2px;
+  background: var(--color-brand-primary);
+  transform-origin: left;
+  animation: arrive 8s 180ms var(--ease-standard) both;
+}
+@keyframes arrive {
+  from {
+    scale: 0 1;
+  }
+  to {
+    scale: 0.9 1;
+  }
+}
 @keyframes turn {
   to {
     rotate: 1turn;
@@ -1629,7 +1648,8 @@ dialog[open]::backdrop {
   flex: none;
 }
 
-/* Every page is a document of its own. The browser carries the shell and the title across. */
+/* Pages open in place, at once. One that does load as a document fades in, and the browser
+   carries the shell and the title across. */
 @media (prefers-reduced-motion: no-preference) {
   @view-transition {
     navigation: auto;

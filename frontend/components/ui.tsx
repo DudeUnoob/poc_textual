@@ -2,11 +2,14 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import Head from "next/head";
 import { Check, Eye, EyeOff, TriangleAlert } from "lucide-react";
 import { ask } from "./confirm";
+export { useGuard } from "../lib/nav";
 
 export type User = { email: string; role: string; must_change_password: boolean };
-export const Session = createContext<{ user: User; csrf: string }>({
+/** `visit` counts the pages opened since the document loaded. */
+export const Session = createContext<{ user: User; csrf: string; visit: number }>({
   user: { email: "", role: "", must_change_password: false },
   csrf: "",
+  visit: 0,
 });
 export const useSession = () => useContext(Session);
 
@@ -86,19 +89,6 @@ export function Avatar({ email, note }: { email: string; note?: string }) {
   );
 }
 
-/** The browser asks before it leaves a page while `unsaved` says there is work to lose. */
-export function useGuard(unsaved: () => boolean) {
-  const now = useRef(unsaved);
-  now.current = unsaved;
-  useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => {
-      if (now.current()) e.preventDefault();
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, []);
-}
-
 const choices = "a[href], button:not(:disabled), input:not(:disabled)";
 /** A menu closes on Escape, on a choice, and when focus or the pointer goes elsewhere. */
 export function Menu({
@@ -131,7 +121,10 @@ export function Menu({
       ref={menu}
       className={"menu " + className}
       onClick={(e) => {
-        const chosen = (e.target as Element).closest("button");
+        const target = e.target as Element;
+        // The menu outlives the page a link leads away from.
+        if (target.closest("a[href]")) e.currentTarget.open = false;
+        const chosen = target.closest("button");
         if (chosen?.type === "button" && !chosen.disabled && !("stay" in chosen.dataset))
           close(e.currentTarget);
       }}
@@ -202,12 +195,19 @@ export function Live({ status }: { status: string }) {
 export function useStream<T>(url: string, initial: T) {
   const [data, setData] = useState(initial),
     [status, setStatus] = useState("");
+  // The page was read again. A live update that is already here is newer.
+  const live = useRef(false);
   useEffect(() => {
+    if (!live.current) setData(initial);
+  }, [initial]);
+  useEffect(() => {
+    live.current = false;
     if (!window.EventSource) return;
     const stream = new EventSource(url);
     stream.onopen = () => setStatus("Live");
     stream.onerror = () => setStatus("Reconnecting…");
     stream.addEventListener("snapshot", (e) => {
+      live.current = true;
       setData(JSON.parse(e.data));
       setStatus("Live");
     });

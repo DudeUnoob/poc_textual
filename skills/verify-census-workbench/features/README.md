@@ -27,3 +27,4 @@ Use this index with the [verification skill](../SKILL.md). Select every mapped e
 - [Layouts, templates and cell transcription](layouts-and-transcription.md)
 - [Spreadsheet intake](spreadsheet-intake.md)
 - [Interface: command menu, theme, shortcuts, confirm](interface.md)
+- [Moving between pages](navigation.md)

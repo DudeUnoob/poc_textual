@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from "react";
 
 type Question = { title: string; body?: string; action: string; danger?: boolean };
 let host: ((question: Question) => Promise<boolean>) | undefined;
+let withdraw: (() => void) | undefined;
 
 /** Ask before something that cannot be undone. The button says what it will do. */
 export function ask(question: Question): Promise<boolean> {
   return host ? host(question) : Promise.resolve(window.confirm(question.title));
 }
+/** Close a question that no longer applies. Whoever asked hears no. */
+export const unask = () => withdraw?.();
 
 export function Confirm() {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -19,8 +22,9 @@ export function Confirm() {
       dialog.current?.showModal();
       return new Promise((resolve) => (answer.current = resolve));
     };
+    withdraw = () => close(false);
     return () => {
-      host = undefined;
+      host = withdraw = undefined;
     };
   }, []);
   const close = (yes: boolean) => {

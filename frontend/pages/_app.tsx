@@ -1,11 +1,12 @@
 import type { AppProps } from "next/app";
 import Head from "next/head";
-import { useEffect } from "react";
+import { Activity, useEffect, useState } from "react";
 import { Session } from "../components/ui";
 import { Side } from "../components/shell";
 import { Commands, forget } from "../components/command";
 import { Confirm } from "../components/confirm";
 import { Tips } from "../components/tips";
+import { useStage } from "../lib/nav";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "@fontsource-variable/atkinson-hyperlegible-next";
@@ -21,7 +22,7 @@ import "../styles/book.css";
 const wide = ["/review", "/transcription"];
 
 /** A form that leaves the page shows it on the button that sent it. */
-function usePendingForms() {
+function usePendingForms(visit: number) {
   useEffect(() => {
     const sent = (e: SubmitEvent) => {
       // Screens that save in place have already stopped the form.
@@ -29,10 +30,7 @@ function usePendingForms() {
       const button = e.submitter ?? (e.target as HTMLFormElement).querySelector("button");
       if (button) button.dataset.pending = "";
     };
-    const back = () =>
-      document
-        .querySelectorAll<HTMLElement>("[data-pending]")
-        .forEach((el) => delete el.dataset.pending);
+    const back = settle;
     // The browser asked about unsaved work. No event says the answer was to stay, but a timer
     // runs again only then, or for the moment before the next page takes over.
     const asked = (e: BeforeUnloadEvent) => void setTimeout(() => e.defaultPrevented && back());
@@ -45,13 +43,36 @@ function usePendingForms() {
       window.removeEventListener("beforeunload", asked);
     };
   }, []);
+  useEffect(settle, [visit]);
+}
+const settle = () =>
+  document
+    .querySelectorAll<HTMLElement>("[data-pending]")
+    .forEach((el) => delete el.dataset.pending);
+
+/** Says the name of a page that opened in place, as the browser does for a document. */
+function Arrival({ path, visit }: { path: string; visit: number }) {
+  const [name, say] = useState("");
+  useEffect(() => {
+    if (!visit) return;
+    const wait = setTimeout(() => say(document.title), 100);
+    return () => clearTimeout(wait);
+  }, [path]);
+  return (
+    <p className="sr" aria-live="polite">
+      {name}
+    </p>
+  );
 }
 
 export default function App({ Component, pageProps, router }: AppProps) {
-  const { user, csrf, collections = [], record, when, batch } = pageProps;
-  const route = router.pathname;
-  const rail = wide.includes(route) || !!pageProps.document;
-  usePendingForms();
+  const { now, held, visit } = useStage(router.pathname.slice(1), Component, pageProps);
+  const { user, csrf, collections = [], record, when, batch } = now.props;
+  const route = "/" + now.name;
+  const rail = wide.includes(route) || !!now.props.document;
+  // A held page stays behind the others, as it was left. It comes last and never moves.
+  const screens = held && held !== now ? [now, held] : [now];
+  usePendingForms(visit);
   useEffect(() => {
     if (!user) forget();
     // Another tab changed the theme or the sidebar.
@@ -60,7 +81,7 @@ export default function App({ Component, pageProps, router }: AppProps) {
     return () => window.removeEventListener("storage", changed);
   }, [user]);
   return (
-    <Session.Provider value={{ user, csrf }}>
+    <Session.Provider value={{ user, csrf, visit }}>
       <Head>
         <title>Records Workbench</title>
         <meta
@@ -84,12 +105,17 @@ export default function App({ Component, pageProps, router }: AppProps) {
           />
         )}
         <main id="main" className={route === "/login" ? "login" : rail ? "room" : "wrap"}>
-          <Component {...pageProps} />
+          {screens.map((s) => (
+            <Activity key={s.id} mode={s === now ? "visible" : "hidden"}>
+              <s.Screen {...s.props} />
+            </Activity>
+          ))}
         </main>
         {user && !user.must_change_password && (
           <Commands batch={batch?.id ? { id: batch.id, name: batch.name } : undefined} />
         )}
         <Confirm />
+        <Arrival path={now.id} visit={visit} />
         <Tips />
       </div>
     </Session.Provider>
