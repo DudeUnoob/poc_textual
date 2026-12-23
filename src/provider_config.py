@@ -47,8 +47,8 @@ def get_provider_config():
     provider = os.environ.get('CENSUS_PROVIDER', 'portkey').lower()
     if provider not in ('portkey', 'gemini'):
         raise ValueError('CENSUS_PROVIDER must be portkey or gemini')
-    primary = os.environ.get('PORTKEY_MODEL', '@openai-census/gpt-6.3-astra')
-    comparison = os.environ.get('PORTKEY_COMPARISON_MODEL', '@anthropic-census/claude-opus-5-5')
+    primary = os.environ.get('PORTKEY_MODEL', '@anthropic-census/claude-opus-5-6')
+    comparison = os.environ.get('PORTKEY_COMPARISON_MODEL', '@openai-census/gpt-6.3-astra')
     for model in (primary, comparison):
         if not model.startswith('@') or '/' not in model or not all(model[1:].split('/', 1)):
             raise ValueError('Portkey models must use @catalog-slug/model syntax')
@@ -59,7 +59,7 @@ def get_provider_config():
         raise ValueError('PORTKEY_BASE_URL must be an HTTPS URL without embedded credentials, query or fragment')
     timeout = float(os.environ.get('PORTKEY_TIMEOUT_SECONDS', '240'))
     attempts = int(os.environ.get('PORTKEY_MAX_ATTEMPTS', '3'))
-    tokens = int(os.environ.get('PORTKEY_MAX_OUTPUT_TOKENS', '16000'))
+    tokens = int(os.environ.get('PORTKEY_MAX_OUTPUT_TOKENS', '32000'))
     pearl_tokens = int(os.environ.get('PEARL_MAX_OUTPUT_TOKENS', '16000'))
     if not 1 <= timeout <= 1800 or not 1 <= attempts <= 5 or not 256 <= tokens <= 128000 or not 256 <= pearl_tokens <= 128000:
         raise ValueError('Invalid Portkey timeout, retry count or output token limit')

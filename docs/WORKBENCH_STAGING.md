@@ -25,7 +25,7 @@ specific scan and checkpoint versions and retries pending cleanup on startup.
 
 1. With the migration owner and an empty dedicated schema, run
    `docker compose run --rm --no-deps web python -m workbench.postgres`.
-   This applies Alembic revision `0001_workbench`. Repeat it after loading explicit fixture IDs
+   This applies every Alembic revision up to `0002_record_types`. Repeat it after loading explicit fixture IDs
    with the app stopped to advance the shared counter and independent sequences.
 2. Switch to a separate runtime role with schema usage, sequence usage,
    read access on `alembic_version`, read and insert on `audit_events`,

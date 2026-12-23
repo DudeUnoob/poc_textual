@@ -137,3 +137,16 @@ def test_mapped_fields_pinned_for_worker_and_export(client, monkeypatch):
         assert export.summary["page_schemas"][str(pid)]["version"] == 1
         rows = json.loads((Path(export.directory) / "draft_records.json").read_text())
         assert "Mark" in rows[0] and "Newer mapping" not in rows[0]
+
+
+@pytest.mark.parametrize("chosen", [None, 1880])
+def test_upload_names_columns_for_the_census_the_reviewer_picks(client, monkeypatch, chosen):
+    asked = []
+    from workbench import layouts
+    found = layouts._detect
+    monkeypatch.setattr(layouts, "_detect", lambda data, year=None: asked.append(year) or found(data, year))
+    data = BytesIO()
+    Image.new("RGB", (320, 200), "white").save(data, "PNG")
+    response = client.post("/layouts/upload", files={"file": ("Form.png", data.getvalue())},
+                           data={} if chosen is None else {"census_year": str(chosen)})
+    assert response.status_code == 200 and asked == [chosen]

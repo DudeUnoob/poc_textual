@@ -5,9 +5,11 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -31,14 +33,15 @@ from .migrations import is_at_head
 from . import admin, auth, csrf, layouts, transcriptions, workspace, coverage, spreadsheets
 from .worker_health import worker_health
 from .db import Batch, Export, ExtractionRun, FieldCandidate, LayoutSource, Page, SessionLocal, User, begin_write, engine, init_db, write_tx
-from .frontend import FRONTEND, NO_STORE, STATIC, pick, render, renderer
+from .frontend import FRONTEND, NO_STORE, STATIC, pick, render, renderer, wants_json
 from .policy import policy_summary
 from .progress import now_iso, progress_data, run_snapshot, update_progress
 from .row_grid import detect, cached_grid, render_row_crop
-from .schema import SCHEMAS, get_schema
+from .schema import CENSUS, batch_order, check_columns, get_schema, schema_for, split_columns
+from .sheet import page_sheet
 from .services import (ManifestLocked, batch_ready, can_delete_draft, delete_draft, manifest_order, create_export, import_files, lock_manifest,
                        manifest_locked, review_queue_count, review_run_id_for, unlock_manifest,
-                       recover_storage, verified_scan, update_page_manifest, sha256_file)
+                       record_audit, recover_storage, verified_scan, update_page_manifest, sha256_file)
 
 log = logging.getLogger(__name__)
 
@@ -54,14 +57,18 @@ STREAM_RECHECK_SECONDS = 60.0
 PASSWORD_CHANGE_PATHS = {"/account/password", "/logout"}
 
 
-def extraction_config(total_pages: int, model: str | None = None, year: int = 1950) -> dict:
+def extraction_config(total_pages: int, model: str | None = None, year: int = 1950,
+                      batch: Batch | None = None) -> dict:
+    schema = schema_for(batch) if batch else get_schema(year)
     timestamp = now_iso()
     selected = model or DEFAULT_MODEL
     return {
         **get_provider_config().snapshot(selected),
         "pipeline": pipelines.split(selected)[0],
-        "use_crops": not pipelines.is_catalog_model(selected), "expected_lines": get_schema(year).expected_lines,
-        "census_year": year,
+        "use_crops": not pipelines.is_catalog_model(selected), "expected_lines": schema.expected_lines,
+        "census_year": schema.year, "fields": list(schema.fields),
+        # What a reader is told about pages that are not a U.S. census schedule.
+        **({"record": ", ".join(filter(None, (batch.record_type, batch.when)))} if batch and not schema.year else {}),
         "n_blocks": 3, "parallelism": 3,
         "progress": {
             "phase": "queued", "message": "Waiting for the local extraction worker",
@@ -86,7 +93,7 @@ async def lifespan(_: FastAPI):
 
 
 # Every POST except /login must echo the CSRF token (csrf.protect, a route dependency).
-app = FastAPI(title="Census Review Workbench", lifespan=lifespan, dependencies=[Depends(csrf.protect)])
+app = FastAPI(title="Records Workbench", lifespan=lifespan, dependencies=[Depends(csrf.protect)])
 assets = GZipMiddleware(StaticFiles(directory=STATIC, check_dir=False), minimum_size=1024, compresslevel=4)
 app.mount("/_next/static", assets, name="static")
 app.include_router(admin.router)
@@ -104,7 +111,7 @@ def stylesheet():
 
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
-    return FileResponse(FRONTEND / "styles" / "book.svg", media_type="image/svg+xml")
+    return FileResponse(FRONTEND / "styles" / "mark.svg", media_type="image/svg+xml")
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -292,14 +299,14 @@ def _next_step_hint(batch: Batch, run_status: str | None, summary: dict) -> str:
     if summary["status"] == "in_review":
         return f"{summary['rows_left']} rows left"
     if run_status == "failed":
-        return "Resume the paused extraction"
+        return "Reading paused, open to resume"
     if summary["status"] == "extracting":
-        return "Review opens when extraction finishes"
+        return "Review opens when reading finishes"
     if not ready:
-        return "Confirm the page manifest"
+        return "Confirm the page order"
     if run_status is None:
-        return "Ready to start extraction"
-    return "No review items are waiting"
+        return "Ready to read" if schema_for(batch).fields else "Choose the columns to read"
+    return "Nothing to review"
 
 
 @app.get("/review-policy")
@@ -310,8 +317,18 @@ def review_policy(request: Request):
     return render(request, "policy", policy_summary(Path(path)))
 
 
+def _known_columns(session: Session) -> list[dict]:
+    """Column lists the team already has: the last one used for each kind of record, then the templates."""
+    used = {batch.record_type: batch.columns for batch in session.scalars(select(Batch).order_by(Batch.id))
+            if batch.columns}
+    templates = [(t["name"], [c["field"].strip() for c in t["layout"]["columns"] if c["field"].strip()])
+                 for t in layouts.latest_templates(session)]
+    return [*({"name": name, "record": True, "columns": columns} for name, columns in used.items()),
+            *({"name": name, "record": False, "columns": columns} for name, columns in templates if columns)]
+
+
 @app.get("/")
-def dashboard(request: Request, tab: str = "mine"):
+def dashboard(request: Request, tab: str = "mine", record: str = "", when: str = ""):
     user = request.state.user
     with SessionLocal() as session:
         payload = _dashboard_payload(session, user)
@@ -327,12 +344,23 @@ def dashboard(request: Request, tab: str = "mine"):
         resume_page = None
         if resume and resume["last_page_id"]:
             resume_page = session.scalar(select(Page.page_number).where(Page.id == resume["last_page_id"]))
+        known_columns = _known_columns(session)
     return render(request, "dashboard", {
         "policy_enabled": bool(os.environ.get("WORKBENCH_POLICY_AUDIT")),
-        "years": sorted(SCHEMAS), "initial": payload, "tab": "all" if tab == "all" else "mine",
+        "initial": payload, "record": record, "when": when, "known_columns": known_columns, "tab": "all" if tab == "all" else "mine",
         "resume_id": resume["batch_id"] if resume else None, "resume_page": resume_page,
         "now": workspace.clock().isoformat(),
     })
+
+
+@app.get("/jump")
+def jump():
+    """Every batch by name and place, for the command menu. Asked for only when somebody opens it."""
+    with SessionLocal() as session:
+        batches = session.scalars(select(Batch).order_by(Batch.id.desc()))
+        return JSONResponse({"batches": [
+            pick(b, "id", "name", "record_type", "when", "county", "state", "enumeration_district") for b in batches
+        ]}, headers=NO_STORE)
 
 
 async def _snapshot_events(request: Request, build):
@@ -423,20 +451,26 @@ async def batch_stream(request: Request, batch_id: int = Depends(_existing_batch
 @app.post("/batches")
 def create_batch(
     request: Request,
-    name: str = Form(...), county: str = Form(...), state: str = Form(...),
-    census_year: int = Form(...), enumeration_district: str = Form(...),
+    name: str = Form(...), record_type: str = Form(CENSUS), census_year: str = Form(""), period: str = Form(""),
+    county: str = Form(""), state: str = Form(""), enumeration_district: str = Form(""), columns: str = Form(""),
     source_reference: str | None = Form(None), ground_truth_path: str | None = Form(None),
     ground_truth_sheet: str | None = Form(None), ground_truth_page: str | None = Form(None),
     files: list[UploadFile] = File(...),
 ):
-    for label, value, limit in (("Batch name", name, 200), ("County", county, 120),
-                                ("State", state, 80), ("Enumeration district", enumeration_district, 80)):
-        if not 1 <= len(value.strip()) <= limit:
-            raise HTTPException(status_code=400, detail=f"{label} must contain 1 to {limit} characters.")
+    census = record_type.strip().casefold() == CENSUS.casefold()
+    for label, value, limit, required in (
+            ("Batch name", name, 200, True), ("Record type", record_type, 80, True), ("Date", period, 40, False),
+            ("County" if census else "Place", county, 120, census),
+            ("State" if census else "Region", state, 80, census),
+            ("Enumeration district" if census else "Volume or section", enumeration_district, 80, census)):
+        if not required <= len(value.strip()) <= limit:
+            raise HTTPException(status_code=400, detail=f"{label} must contain {int(required)} to {limit} characters.")
+    if census and not re.fullmatch(r"(1[789]|20)[0-9]{2}", census_year.strip()):
+        raise HTTPException(status_code=400, detail="Enter the census year as four digits.")
     try:
-        get_schema(census_year)
+        named_columns = check_columns(split_columns(columns))
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     try:
         parsed_ground_truth_page = int(ground_truth_page) if (ground_truth_page or "").strip() else None
     except ValueError:
@@ -444,7 +478,10 @@ def create_batch(
     with SessionLocal() as session:
         try:
             with write_tx(session):
-                batch = Batch(name=name.strip(), county=county.strip(), state=state.strip(), census_year=census_year,
+                batch = Batch(name=name.strip(), county=county.strip(), state=state.strip(),
+                              record_type=CENSUS if census else record_type.strip(),
+                              census_year=int(census_year) if census else 0,
+                              period=None if census else period.strip() or None, columns=named_columns or None,
                               enumeration_district=enumeration_district.strip(), source_reference=source_reference or None,
                               ground_truth_path=ground_truth_path or None, ground_truth_sheet=ground_truth_sheet or None,
                               ground_truth_page=parsed_ground_truth_page)
@@ -488,6 +525,8 @@ def batch_detail(request: Request, batch_id: int, switched: int | None = None, e
         settings = get_provider_config()
         return render(request, "batch", {
             "batch": batch, "pages": sorted(batch.pages, key=manifest_order),
+            "columns": schema_for(batch).fields, "own_columns": bool(batch.columns),
+            "known_columns": _known_columns(session),
             "layout_count": session.scalar(select(func.count(LayoutSource.id)).join(Page).where(
                 Page.batch_id == batch.id, Page.kind == "census")),
             "delete_token": batch.created_at.isoformat() if can_delete_draft(session, batch, request.state.user) else None,
@@ -500,6 +539,21 @@ def batch_detail(request: Request, batch_id: int, switched: int | None = None, e
             "error": error, "since": workspace.clock().isoformat(),
             "stream_runs": ",".join(str(run.id) for run in current_runs),
         })
+
+
+@app.post("/batches/{batch_id}/columns")
+def name_columns(request: Request, batch_id: int, columns: str = Form("")):
+    """Which columns the next reading asks for. Readings already made keep the columns they had."""
+    try:
+        named = check_columns(split_columns(columns))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    with SessionLocal() as session, write_tx(session):
+        batch = _batch_or_404(session, batch_id)
+        before, batch.columns = batch.columns, named or None
+        record_audit(session, actor=request.state.user, action="columns_named", target=f"batch:{batch_id}",
+                     before={"columns": before}, after={"columns": batch.columns})
+    return RedirectResponse(f"/batches/{batch_id}", status_code=303)
 
 
 @app.get("/batches/{batch_id}/open-row")
@@ -581,7 +635,7 @@ def manifest_lock(request: Request, batch_id: int, action: str):
 
 
 @app.get('/batches/{batch_id}/models')
-def compare_model_drafts(request: Request, batch_id: int, page: int = 1):
+def compare_model_drafts(request: Request, batch_id: int, page: int = 1, show: str = "differences"):
     """Side-by-side drafts for every configured pipeline x model that has a run."""
     if page < 1:
         raise HTTPException(status_code=400, detail='Page must be positive')
@@ -615,10 +669,16 @@ def compare_model_drafts(request: Request, batch_id: int, page: int = 1):
                 row=grouped.setdefault(key,{'page_number':candidate.page.page_number,'page_id':candidate.page_id,
                     'line':candidate.line_number,'field':candidate.field_name,'drafts':[None]*len(runs)})
                 row['drafts'][idx]=candidate
-        rows=sorted(grouped.values(),key=lambda r:(r['page_number'] or 0,r['line'],r['field']))
+        order={name:i for i,name in enumerate(batch_order(batch,sorted({r['field'] for r in grouped.values()})))}
+        rows=sorted(grouped.values(),key=lambda r:(r['page_number'] or 0,r['line'],order[r['field']]))
+        differing=[r for r in rows if len({d.normalized_value if d else None for d,run in zip(r['drafts'],runs) if run})>1]
+        compared=sum(run is not None for run in runs)>1
+        if compared and show!='all':
+            rows=differing
         total=len(rows)
         return render(request,'comparison',{'batch':batch,'models':[pipelines.label(model) for model in models],
-            'review_run': review_run,
+            'review_run': review_run, 'show': 'differences' if compared and show!='all' else 'all',
+            'compared': compared, 'differences': len(differing), 'cells': len(grouped),
             'runs':runs,'rows':rows[(page-1)*100:page*100],'page':page,'total':total,'has_next':page*100<total})
 
 
@@ -715,9 +775,11 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'),
         if not ready:
             raise HTTPException(status_code=400, detail=reason)
         total_pages = sum(1 for page in batch.pages if page.kind == "census")
-        if mapped_fields and not all(pipelines.is_catalog_model(m) for m in selected_models):
+        if (mapped_fields or batch.columns) and not all(pipelines.is_catalog_model(m) for m in selected_models):
             raise HTTPException(422, "Mapped fields require a configured Portkey model.")
         schemas = layouts.mapped_schemas(session, batch) if mapped_fields else None
+        if not schema_for(batch).fields and len(schemas or ()) < total_pages:
+            raise HTTPException(400, "Choose the columns to read first.")
         manifest = coverage.manifest(batch)
         pinned = {}
         for page in batch.pages:
@@ -726,7 +788,7 @@ def queue_run(batch_id: int, model_choice: str = Form('primary'),
                 pinned[str(page.id)] = {"source_id": rev.source_id, "version": rev.version}
         group = uuid.uuid4().hex
         for index, model in enumerate(selected_models):
-            config = extraction_config(total_pages, model, batch.census_year)
+            config = extraction_config(total_pages, model, batch=batch)
             config.update(manifest=manifest, review_layouts=pinned, comparison_group=group,
                           expects_comparison=model_choice == "both")
             if schemas:
@@ -874,7 +936,7 @@ def row_crop(batch_id: int, page_id: int, line: int, field: str | None = None,
              spacing: float | None = None, run_id: int | None = None):
     with SessionLocal() as session:
         page = page_or_404(session, batch_id, page_id)
-        schema = get_schema(page.batch.census_year)
+        schema = schema_for(page.batch)
         if not 1 <= line <= schema.expected_lines:
             raise HTTPException(status_code=400, detail="Line outside page layout")
         if (not -5 <= offset <= 5 or (center is not None and not 0 <= center <= 1)
@@ -890,20 +952,23 @@ def row_crop(batch_id: int, page_id: int, line: int, field: str | None = None,
         else:
             saved = layouts.saved_page_layout(session, page)
         mode = "manual" if center is not None or offset else None
-        if saved and center is None:
-            matching = [r for r in saved.layout["rows"] if r["label"].strip() == str(line)]
+        layout = saved.layout if saved else layouts.found_layout(page, data)
+        matching = [r for r in layout["rows"] if r["label"].strip() == str(line)] if layout else []
+        if len(matching) != 1 and not saved:
+            layout = None  # what we found on the page does not reach this line
+        if layout and center is None:
             if len(matching) != 1:
                 raise HTTPException(422, "The layout has no unique row for this line. Check the scan.")
             row = matching[0]
             center = (row["top"] + row["bottom"]) / 2
             center_x = .5
             spacing = row["bottom"] - row["top"]
-            mode = mode or "layout"
+            mode = mode or ("layout" if saved else "found")
         try:
             grid = detect(data, schema.year) if storage.CLOUD else cached_grid(page.sha256, schema.year, page.stored_path)
             crop = render_row_crop(BytesIO(data), line, schema, field, grid=grid, offset=offset,
                                    center=center, center_x=center_x, spacing=spacing,
-                                   layout=saved.layout if saved else None)
+                                   layout=layout)
         except (ValueError, OSError) as exc:
             raise HTTPException(422, "Cannot locate row. Check the original scan.") from exc
         headers = {**NO_STORE, "X-Row-Alignment": mode or ("grid" if grid.detected else "estimate")}
@@ -960,7 +1025,7 @@ def _census_page(session: Session, batch_id: int, page_number: int) -> Page:
     page = session.scalar(select(Page).where(Page.batch_id == batch_id, Page.page_number == page_number,
                                              Page.kind == "census").order_by(Page.id).limit(1))
     if page is None:
-        raise HTTPException(status_code=404, detail=f"This batch has no census page {page_number}")
+        raise HTTPException(status_code=404, detail=f"This batch has no page {page_number} to read")
     return page
 
 
@@ -1049,9 +1114,10 @@ def _render_claim(request: Request, batch_id: int, tab_id: str, result):
             return render(request, "review", {**context, "mode": "busy", "kind": "own_tab", "result": result})
         all_fields = session.scalars(select(FieldCandidate).where(
             FieldCandidate.run_id == key.run_id, FieldCandidate.page_id == key.page_id,
-            FieldCandidate.line_number == key.line_number).order_by(FieldCandidate.field_name)).all()
+            FieldCandidate.line_number == key.line_number)).all()
         histories = workspace.field_histories(session, [f.candidate_id for f in result.fields])
         source = session.get(ExtractionRun, key.run_id)
+        context["sheet"] = page_sheet(session, source, page)
         context["pageLayout"] = layouts.row_context(session, page, key.line_number, source)
         context["expectsComparison"] = bool(source and source.config.get("expects_comparison"))
         # Compare the same physical scan and printed line, with a different base model.
@@ -1062,7 +1128,7 @@ def _render_claim(request: Request, batch_id: int, tab_id: str, result):
                 FieldCandidate.run_id == peer.id, FieldCandidate.page_id == page.id,
                 FieldCandidate.line_number == key.line_number)).all()
             values = {d.field_name: d.normalized_value for d in readings}
-            other = {"model": pipelines.label(peer.model), "id": peer.id,
+            other = {"model": pipelines.label(peer.model), "id": peer.id, "values": values,
                      "agrees": {f.field_name: values[f.field_name] == f.normalized_value
                                 for f in all_fields if f.field_name in values and f.source_pass != "missing"}}
         return render(request, "review", {
@@ -1107,8 +1173,14 @@ async def decide_row(request: Request, run_id: int, page_id: int, line_number: i
     submission_id = str(form.get("submission_id") or "").strip()
     if not submission_id or len(submission_id) > 64:
         raise HTTPException(status_code=400, detail="This form is out of date; reload the row.")
+    try:
+        added = [workspace.AddedField(str(name), str(resolution), str(value)) for name, resolution, value in zip(
+                     form.getlist("added_field"), form.getlist("added_resolution"), form.getlist("added_value"),
+                     strict=True) if resolution != "value" or str(value).strip()]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="This form is out of date; reload the row.") from None
     submission = workspace.RowSubmission(
-        run_id=run_id, page_id=page_id, line_number=line_number, tab_id=_tab_id(form),
+        added=added, run_id=run_id, page_id=page_id, line_number=line_number, tab_id=_tab_id(form),
         submission_id=submission_id, token=str(form.get("lease_token") or "") or None,
         rationale=str(form.get("rationale") or "") or None,
         conflict_choice=str(form.get("conflict_choice") or "") or None,
@@ -1123,6 +1195,8 @@ async def decide_row(request: Request, run_id: int, page_id: int, line_number: i
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
     if isinstance(result, (workspace.Saved, workspace.Replayed)):
+        if wants_json(request):
+            return JSONResponse({"saved": True}, headers=NO_STORE)
         return RedirectResponse(result.next_url, status_code=303)
     return await run_in_threadpool(_render_refusal, request, submission, fields, result)
 
@@ -1142,10 +1216,19 @@ def _render_refusal(request: Request, submission: workspace.RowSubmission, field
                             row_url=f"/batches/{batch.id}/rows/{page.page_number}/{submission.line_number}",
                             action=f"/review/rows/{submission.run_id}/{submission.page_id}/{submission.line_number}")
     if isinstance(result, workspace.Conflict):
-        conflicts = {c.candidate_id: c for c in result.fields}
-        return render(request, "review", {**context, "mode": "conflict", "conflicts": conflicts}, status_code=409)
-    kind = "save_held" if isinstance(result, workspace.Held) else "moved"
-    return render(request, "review", {**context, "mode": "busy", "kind": kind, "result": result}, status_code=409)
+        answer = {"mode": "conflict", "conflicts": {c.candidate_id: c for c in result.fields}}
+        # An added column that someone else filled in meanwhile is now an ordinary cell of the row.
+        taken = [c for c in result.fields if c.candidate_id not in names]
+        fields += [{"candidate_id": c.candidate_id, "version": c.expected_version, "resolution": c.mine_resolution,
+                    "value": c.mine_value or "", "field_name": c.field_name} for c in taken]
+        context["submission"] = replace(submission, added=[
+            a for a in submission.added if a.column not in {c.field_name for c in taken}])
+    else:
+        answer = {"mode": "busy", "kind": "save_held" if isinstance(result, workspace.Held) else "moved",
+                  "result": result}
+    context["order"] = batch_order(batch, [
+        *(f["field_name"] for f in fields), *(a.column for a in context["submission"].added)])
+    return render(request, "review", {**context, **answer}, status_code=409)
 
 
 @app.get("/worker-health")

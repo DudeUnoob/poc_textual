@@ -203,3 +203,23 @@ def test_logout_clears_the_cookie_and_signs_the_browser_out(client):
 def test_post_login_redirect_stays_on_site(target, expected):
     from workbench.auth import safe_next
     assert safe_next(target) == expected
+
+
+def test_an_open_page_can_ask_for_the_next_one_as_data(client):
+    view = {"x-workbench-view": "1"}
+    assert client.get("/layouts", headers=view).status_code == 401
+    password = add_ready_user("mover@example.edu", role="admin")
+    _sign_in(client, "mover@example.edu", password)
+    answer = client.get("/layouts", headers=view)
+    build, name = answer.headers["x-workbench-view"].split("/")
+    assert f'"buildId":"{build}"' in client.get("/layouts").text
+    assert name == "layout" and answer.headers["cache-control"] == "no-store"
+    props = answer.json()
+    assert props["read"] and props["user"]["email"] == "mover@example.edu" and "password_hash" not in answer.text
+    assert client.get("/batches/999999", headers=view).status_code == 404
+
+    # The page that shows a temporary password answers a form, so the browser must not keep it.
+    use_csrf(client)
+    added = client.post("/admin/users", data={"email": "new.person@example.edu"}, headers=view)
+    assert added.json()["temporary"] and added.json()["read"] is False
+    assert not client.get("/admin/users", headers=view).json()["temporary"]

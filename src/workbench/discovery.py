@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .form_columns import FORM_RULES, printed_rules
 from .header_ocr import read_headers
 from .row_grid import MEASURED, locate
 from .schema import SCHEMAS
@@ -24,38 +25,9 @@ _ALIASES = {
     "phone": "Phone", "email": "Email", "remarks": "Remarks", "notes": "Notes",
 }
 
-# Coordinates measured on sample paper rectangles, independent of scan resolution.
-# Each tuple holds paper width, x coordinates of rules, and mapped cells by index.
-# The original census forms use one full name column, even when the curated
-# workbook splits names. Keep that single physical column in the proposal.
-_FORM_COLUMNS = {
-    1850: (1411, [160, 211, 262, 540, 579, 617, 656, 864, 938, 1145, 1172, 1199, 1226, 1336],
-           {0: "Dwelling Number", 1: "Family Number", 2: "Name", 3: "Age", 4: "Gender",
-            5: "Race", 6: "Occupation", 8: "Birth Place"}),
-    1880: (1361, [66, 90, 112, 144, 173, 340, 364, 388, 411, 443, 524, 541, 557, 574,
-                  591, 732, 764, 854, 870, 886, 903, 920, 936, 960, 984, 1008, 1120, 1203, 1287],
-           {0: "Street Name", 2: "Dwelling Number", 3: "Family Number", 4: "Name",
-            5: "Race", 6: "Gender", 7: "Age", 9: "Relation to Head of House",
-            14: "Occupation", 25: "Birthplace", 26: "Father's Birthplace", 27: "Mother's Birthplace"}),
-    1910: (1600, [73, 92, 121, 151, 180, 368, 454, 473, 497, 516, 539, 557, 576, 595,
-                  698, 801, 905, 928, 953, 1034, 1131, 1229, 1261, 1285, 1309, 1334, 1357,
-                  1382, 1406, 1425, 1443, 1462, 1484, 1508, 1533],
-           {0: "Street Name", 2: "Dwelling Number", 3: "Family Number", 4: "Name",
-            5: "Relationship", 6: "Gender", 7: "Race", 8: "Age", 9: "Marital Status",
-            13: "Birthplace", 14: "Father's Birthplace", 15: "Mother's Birthplace",
-            19: "Occupation", 20: "Industry"}),
-    1950: (981, [67, 78, 104, 129, 154, 177, 189, 311, 360, 390, 407, 429, 454, 536, 558,
-                 583, 614, 635, 656, 681, 768, 855, 873, 924],
-           {0: "Street Name", 1: "House Number", 2: "Dwelling Number", 6: "Name",
-            7: "Relation to Head of House", 8: "Race", 9: "Gender", 10: "Age",
-            11: "Marital Status", 12: "Birth Place", 19: "Occupation", 20: "Industry",
-            21: "Worker Class"}),
-}
-
-
 def _fit_columns(strength, year, left, right):
     """Fit width and horizontal offset, rejecting poorly supported templates."""
-    width, positions, mappings = _FORM_COLUMNS[year]
+    width, positions, mappings = printed_rules(year)
     relative = np.array(positions) / width
     span = right - left
     scale, shift = np.meshgrid(np.linspace(.90, 1.10, 81), np.linspace(-.1, .1, 81))
@@ -74,18 +46,42 @@ def _fit_columns(strength, year, left, right):
     return rules, mappings
 
 
+def _name_columns(xs, fitted, mappings, reach):
+    """Give the measured columns their names and leave the rest of the ruling as found.
+
+    A fitted edge moves to the printed rule beside it. Rules found inside a measured
+    column are handwriting or noise, because the form has none there. A wrong name is
+    worse than none, so a skewed page that matches under half its rules gets no names.
+    """
+    nearest = [min(xs, key=lambda rule: abs(rule - x), default=-reach) for x in fitted]
+    beside = [abs(rule - x) <= reach for rule, x in zip(nearest, fitted)]
+    if np.mean(beside) < .5:
+        return None
+    edges = [rule if close else x for rule, x, close in zip(nearest, fitted, beside)]
+    if min(np.diff(edges)) < 3:
+        edges = fitted
+    named = {edges[i]: (edges[i+1], name) for i, name in mappings.items()}
+    others = [x for x in xs if all(abs(x - e) > reach for e in edges)
+              and not any(a < x < b for a, (b, _) in named.items())]
+    rules = sorted({*edges, *others})
+    return rules, {i: named[x][1] for i, x in enumerate(rules) if x in named}
+
+
 def _token(value):
     return re.sub("[^a-z0-9]", "", value.lower())
 
 
-def _suggest(label, year):
-    fields = SCHEMAS[year].fields if year in SCHEMAS else sorted({
+def _suggest(label, year, columns=()):
+    fields = columns or (SCHEMAS[year].fields if year in SCHEMAS else sorted({
         f for schema in SCHEMAS.values() for f in schema.fields
-    })
+    }))
     key = _token(label)
     direct = next((field for field in fields if _token(field) == key), None)
     if direct:
         return direct
+    if columns:
+        alias = _ALIASES.get(key, "")
+        return alias if alias in columns else ""
     if year in SCHEMAS:
         if key in {"gender", "sex"}:
             return "Sex" if year == 1920 else "Gender"
@@ -152,8 +148,13 @@ def _headers(gray, xs, top, bottom):
     return read_headers(Image.fromarray(strip), xs)
 
 
-def discover(data: bytes, year: int | None = None) -> dict:
-    """Propose a single table. Preserve blank columns and flag guesses explicitly."""
+def discover(data: bytes, year: int | None = None, columns: tuple[str, ...] = ()) -> dict:
+    """Propose a single table. Preserve blank columns and flag guesses explicitly.
+
+    ``columns`` are the names the batch asks for. Headings are matched to those alone, and when the
+    ruling has as many columns as there are names, or one more for the printed line numbers, they are
+    taken in the order given.
+    """
     with Image.open(BytesIO(data)) as scan:
         scan.thumbnail((3000, 1900))
         # Measured paper bounds use the raw film margins, as in the row viewer.
@@ -191,10 +192,14 @@ def discover(data: bytes, year: int | None = None) -> dict:
     threshold = .11 if census else max(.60 if method == "text" else .15, vertical.max()*.35)
     xs = [x for x in _rules(vertical, threshold) if left <= x <= right]
     mappings = {}
-    fit = _fit_columns(vertical, year, left, right) if census else None
+    fit = _fit_columns(vertical, year, left, right) if census and printed_rules(year) else None
+    if fit and year not in FORM_RULES:
+        fit = _name_columns(xs, *fit, reach=(right-left)*.004)
     if fit:
         xs, mappings = fit
         warnings.append("Field suggestions use the matching census layout. Verify faint or merged columns.")
+    elif census:
+        warnings.append("This page is too slanted or faint to name its columns. Name them, or use a template.")
     if len(xs) < 2:
         # Likewise, ignore horizontal ruling when estimating column gaps.
         text = cv2.subtract(ink, horizontal_mask)[ys[0]:ys[-1]]
@@ -213,9 +218,13 @@ def discover(data: bytes, year: int | None = None) -> dict:
         observed = _headers(gray, xs, top, bottom) if bottom-top >= 8 else None
         if observed is None:
             warnings.append("Local header recognition unavailable. Enter printed headings manually.")
+            # Headings need more room than a line of writing, so a tall first band is theirs.
+            if not census and len(ys) >= 4 and ys[1]-ys[0] > 1.4*np.median(np.diff(ys[1:])):
+                ys = ys[1:]
+                warnings.append("The first band is taller than the rest and was taken as headings.")
         elif census:
             labels = observed
-        elif any(_suggest(s, year) for s in observed) or (
+        elif any(_suggest(s, year, columns) for s in observed) or (
                 sum(any(c.isalpha() for c in s) for s in observed) >= max(2, len(labels)*.6)
                 and not any(any(c.isdigit() for c in s) for s in observed)):
             labels = observed
@@ -229,8 +238,14 @@ def discover(data: bytes, year: int | None = None) -> dict:
         warnings.append("Showing only the first 500 rows.")
     rows = [{"top": top/h, "bottom": bottom/h, "label": str(i)}
             for i, (top, bottom) in enumerate(zip(ys, ys[1:]), 1)]
-    columns = [{"left": a/w, "right": b/w, "label": s, "field": mappings.get(i) or _suggest(s, year)}
-               for i, (a, b, s) in enumerate(zip(xs, xs[1:], labels))]
+    fields = [mappings.get(i) or _suggest(s, year, columns) for i, s in enumerate(labels)]
+    # A page usually prints its line numbers too, and the batch never names that column.
+    order = {len(columns): columns, len(columns)+1: ("Line Number", *columns)}.get(len(labels))
+    if columns and not any(fields) and order:
+        fields = order
+        warnings.append("Columns are named in the order of this batch. Check each against the page.")
+    found = [{"left": a/w, "right": b/w, "label": s, "field": field}
+             for a, b, s, field in zip(xs, xs[1:], labels, fields)]
     if not all(labels):
         warnings.append("Some headings are blank or unreadable. Check each mapping before reuse.")
-    return {"rows": rows, "columns": columns, "method": method, "warnings": warnings}
+    return {"rows": rows, "columns": found, "method": method, "warnings": warnings}

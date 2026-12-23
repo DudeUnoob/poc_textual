@@ -75,6 +75,36 @@
       "alignment_evidence": "Visually verified original sheet2A corrected by hand: Craft A48; Violet44; Moore Alfred81; Polly79; end line100 Chambers Green44. Preprinted lines51-100 repeat; handwritten left numbering1-50. Align using printed numbers matching GT data rows101-150.",
       "image_sha256": "9d1d15f30a4b067c5cbe75f4f8f58eb7941f55051bb059043d565b5294b3a1ca",
       "workbook_sha256": "fa236c97730090a6ba16326af40d654eb3176e4a3e64c8cd56d52874c6e768ce"
+    },
+    {
+      "year": 1850,
+      "sheet": "Not Stated Census",
+      "gt_page": 2,
+      "gt_row_start": 43,
+      "gt_row_count": 42,
+      "alignment_evidence": "Mays Samuel J 2; Cherry Joel 51 and P 48; Nickolson Samuel 1 on line 22; Johnson E 16 and C 14 on lines 41-42. Visually verified original scan. GT data rows 43-84.",
+      "image_sha256": "459c3e928fb52c7a962fbaf6242f6fdab1bd80c4d17b08519a0eb889c8333d83",
+      "workbook_sha256": "f3d0d985ad37b7decaaf627b5b3f3b14c0c4944b295fe2a0af7445a8b94ddf37"
+    },
+    {
+      "year": 1850,
+      "sheet": "Not Stated Census",
+      "gt_page": 3,
+      "gt_row_start": 85,
+      "gt_row_count": 42,
+      "alignment_evidence": "Phillips Henry S 40; E 23; Julia 6; Leman 3; Harris G W 10 line 41; Morgan R W 47 line 42. Visually verified original scan. GT data rows 85-126.",
+      "image_sha256": "e2ca71810761da6b6af9c6a872bb37b1e512aa31da8ce2b7234844d58a5b2a91",
+      "workbook_sha256": "f3d0d985ad37b7decaaf627b5b3f3b14c0c4944b295fe2a0af7445a8b94ddf37"
+    },
+    {
+      "year": 1950,
+      "sheet": "Bastrop 11-2A",
+      "gt_page": 2,
+      "gt_row_start": 29,
+      "gt_row_count": 29,
+      "alignment_evidence": "Printed sheet number 2, E.D. 11-2A: Katie N June; Hayward Jim 39; Wilson Washington 38; Sosa Prudencio 41; Tipps Mamie 45 line 30. Visually verified original scan. GT data rows 29-57; line 8 is a vacant dwelling absent from GT.",
+      "image_sha256": "17fea9a8d678df02ae0edb56ed200ef400b9cb0c36cc4aeee51dc37280e6a495",
+      "workbook_sha256": "a6fd33ce3072570fd5b45c13b083474f59b25f87081bb78414c758965f2073d7"
     }
   ]
 }

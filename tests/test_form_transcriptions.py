@@ -13,7 +13,7 @@ from test_layouts import _body, _new
 from workbench.web import app
 
 
-MODELS = ["@a/gpt-6.3-astra", "@b/claude-opus-5-5"]
+MODELS = ["@a/gpt-6.3-astra", "@b/claude-opus-5-6"]
 
 
 @pytest.fixture

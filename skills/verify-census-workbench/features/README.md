@@ -1,4 +1,4 @@
-# Census Review Workbench verification map
+# Records Workbench verification map
 
 Use this index with the [verification skill](../SKILL.md). Select every mapped entry point affected by the change.
 
@@ -6,7 +6,7 @@ Use this index with the [verification skill](../SKILL.md). Select every mapped e
 
 - Build the current frontend and drive the isolated fixture. Require `Doctor OK`.
 - Use the seeded reviewer credentials in the skill. The no-JavaScript row journey uses `nojs@example.edu` with the same password.
-- The fixture provides Bastrop Township with three review rows, a folder with one scan, deep page manifests, and a fictional two-sheet workbook.
+- The fixture provides Bastrop Township with three review rows, an 1860 household batch with four lines, a folder with one scan, deep page manifests, and a fictional two-sheet workbook.
 
 ## Driving conventions
 
@@ -26,3 +26,5 @@ Use this index with the [verification skill](../SKILL.md). Select every mapped e
 - [Release checks and draft export](release-and-export.md)
 - [Layouts, templates and cell transcription](layouts-and-transcription.md)
 - [Spreadsheet intake](spreadsheet-intake.md)
+- [Interface: command menu, theme, shortcuts, confirm](interface.md)
+- [Moving between pages](navigation.md)

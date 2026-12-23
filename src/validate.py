@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from utils import VALID_RACE, VALID_GENDER, VALID_MARITAL_STATUS
 
 def validate_records(records: list[dict], year: int) -> list[dict]:
+    """``year`` is the census year. Other records (0) have no known codes to check values against."""
     valid_races = [r.lower() for r in VALID_RACE.get(year, [])]
     valid_marital = [m.lower() for m in VALID_MARITAL_STATUS.get(year, [])]
 
@@ -25,7 +26,7 @@ def validate_records(records: list[dict], year: int) -> list[dict]:
             )
 
         gender_field = "Sex" if year == 1920 else "Gender"
-        gender = str(rec.get(gender_field) or rec.get("Gender") or rec.get("Sex") or "").strip()
+        gender = year and str(rec.get(gender_field) or rec.get("Gender") or rec.get("Sex") or "").strip()
         if gender and gender not in VALID_GENDER:
             warnings.append(f"Invalid gender: '{gender}'")
 
@@ -38,7 +39,7 @@ def validate_records(records: list[dict], year: int) -> list[dict]:
                 )
 
         age = rec.get("Age")
-        if age is not None:
+        if year and age is not None:
             try:
                 a = int(float(age))
                 if not (0 <= a <= 120):

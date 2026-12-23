@@ -20,7 +20,7 @@ def test_astra_rounded_patches_and_model_scope(monkeypatch):
     original = BytesIO()
     noise().save(original, "PNG")
     data = original.getvalue()
-    assert vi.prepare_scan(data, "@a/claude-opus-5-5").data == data
+    assert vi.prepare_scan(data, "@a/claude-opus-5-6").data == data
     assert vi.prepare_scan(data, "@a/gpt-6.3-astra").size == vi.astra_size((384, 256))
 
 

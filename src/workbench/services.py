@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pandas as pd
-from sqlalchemy import and_, case, delete, exists, func, select
+from sqlalchemy import and_, case, delete, exists, func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload, object_session
 
@@ -25,7 +25,7 @@ from .config import (EXPORTS_DIR, MIN_CALIBRATION_SAMPLES, PRECISION_TARGET,
                      RUNS_DIR, SAMPLE_RATE, STORAGE_DIR)
 from .db import (AuditEvent, Batch, BatchMember, CalibrationBand, Export, ExtractionRun, FieldCandidate, FormRun, LayoutSource,
                  Page, PendingRemoval, ReviewDecision, ReviewLease, User, read_snapshot, write_tx)
-from .schema import get_schema
+from .schema import batch_order, schema_for, workbook_columns
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 FINAL_STATUSES = {"confirmed", "corrected", "unreadable"}
@@ -226,7 +226,7 @@ def update_page_manifest(page: Page, page_number: int | None, kind: str, *,
     if kind not in {"census", "cover"}:
         raise ValueError("Page type must be census or cover.")
     if kind == "census" and (page_number is None or page_number < 1):
-        raise ValueError("Census pages require a positive physical page number.")
+        raise ValueError("Every page to read needs a page number.")
     batch = page.batch
     changed = (page.page_number, page.kind) != (page_number, kind)
     if (changed and session is not None and batch is not None
@@ -293,10 +293,10 @@ def batch_ready(batch: Batch) -> tuple[bool, str | None]:
         return False, "Confirm page order and type for every imported file."
     census = [p for p in pages if p.kind == "census"]
     if not census:
-        return False, "Mark at least one file as a census page."
+        return False, "Mark at least one file as a page to read."
     numbers = [p.page_number for p in census]
     if len(numbers) != len(set(numbers)):
-        return False, "Census page numbers must be unique within a batch."
+        return False, "Two pages have the same number. Give each its own."
     return True, None
 
 
@@ -420,11 +420,13 @@ def live_lease_exists(*, free_for: tuple[int, str] | None, now: datetime):
 
 
 def queue_query(batch_id: int, exclude_candidate_id: int | None = None,
-                exclude_row: tuple[int, int] | None = None, *,
+                exclude_row: tuple[int, int] | None = None, *, after: tuple[int, int] | None = None,
                 skip_leased: bool = False, free_for: tuple[int, str] | None = None,
                 now: datetime | None = None):
     """Fields still waiting for review in the batch's review run, in review order.
 
+    ``after`` (physical page, line) starts there and wraps around, so skipping row after row
+    walks through the whole batch. Rows set aside for later always come last.
     With ``skip_leased`` rows reserved by another tab are left out (claims); counts call
     it without, so a reserved row still counts as left (O5).
     """
@@ -437,9 +439,10 @@ def queue_query(batch_id: int, exclude_candidate_id: int | None = None,
         )
         .order_by(
             case((FieldCandidate.status == "deferred", 1), else_=0),
-            FieldCandidate.priority,
+            *([case((tuple_(Page.page_number, FieldCandidate.line_number) > after, 0), else_=1)] if after else []),
             Page.page_number,
             FieldCandidate.line_number,
+            FieldCandidate.priority,
             FieldCandidate.field_name,
         ))
     if exclude_candidate_id is not None:
@@ -658,15 +661,19 @@ def create_export(session: Session, batch: Batch, *, approve_by: User | None = N
 
 def _write_export_files(session: Session, batch: Batch, version: int, target: Path, canonical,
                         checks: dict, approve_by: User | None) -> dict:
-    schema = get_schema(batch.census_year)
+    from .sheet import page_fields  # sheet needs this module's status names
+    schema = schema_for(batch)
     review_run_id = review_run_id_for(session, batch.id)
     run = session.get(ExtractionRun, review_run_id) if review_run_id is not None else None
     mappings = (run.config or {}).get("page_schemas", {}) if run else {}
     pages = session.scalars(select(Page).where(Page.batch_id == batch.id).options(
         joinedload(Page.candidates.and_(FieldCandidate.run_id == review_run_id)).joinedload(
             FieldCandidate.decisions)).order_by(Page.page_number)).unique().all()
-    fields = list(dict.fromkeys(name for page in pages if page.kind == "census"
-                                for name in mappings.get(str(page.id), {}).get("fields", schema.fields)))
+    census = [page for page in pages if page.kind == "census"]
+    asked = [name for page in census for name in (page_fields(run, page) if run else schema.fields)]
+    known = {*asked, *workbook_columns(batch)}
+    fields = batch_order(batch, [*asked, *(c.field_name for page in census for c in page.candidates
+                                           if c.run_id == review_run_id and c.field_name in known)])
     rows: list[dict] = []
     audit: list[dict] = []
     unresolved = 0
@@ -706,13 +713,13 @@ def _write_export_files(session: Session, batch: Batch, version: int, target: Pa
         writer.writerow(["Page ID", "Page Number", "Line Number", "Field", "Outcome", "Review status"])
         for page in checks["pages"]:
             for line in sorted(set(page["expected"]) | set(page["observed"])):
-                for field in page["fields"]:
+                for field in fields:
                     entry = outcomes.get((page["page_id"], line, field))
                     status = entry["status"] if entry else ""
                     if line in page["excluded"]:
                         outcome = "excluded"
                     elif not entry:
-                        outcome = "missing"
+                        outcome = "missing" if field in page["fields"] else "not_checked"
                     elif status == "unreadable":
                         outcome = "unreadable"
                     elif status not in FINAL_STATUSES | {"auto_accepted"}:
@@ -720,7 +727,8 @@ def _write_export_files(session: Session, batch: Batch, version: int, target: Pa
                     else:
                         outcome = "blank" if entry["canonical_value"] in (None, "") else "transcribed"
                     writer.writerow([page["page_id"], page["number"], line, _csv_safe(field), outcome, status])
-    summary = {"batch_id": batch.id, "extraction_run_id": review_run_id, "version": version, "created_at": datetime.utcnow().isoformat(), "rows": len(rows), "unresolved_fields": unresolved, "schema_year": batch.census_year,
+    summary = {"batch_id": batch.id, "extraction_run_id": review_run_id, "version": version, "created_at": datetime.utcnow().isoformat(), "rows": len(rows), "unresolved_fields": unresolved, "schema_year": batch.census_year or None,
+               "record_type": batch.record_type, "period": batch.when,
                "batch_name": batch.name, "state": batch.state, "county": batch.county,
                "enumeration_district": batch.enumeration_district}
     if mappings:

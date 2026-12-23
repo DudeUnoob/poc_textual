@@ -159,6 +159,13 @@ def _step_batch_constraints(conn: Connection) -> None:
             "WHEN NEW.batch_id != OLD.batch_id BEGIN SELECT RAISE(ABORT, 'immutable batch owner'); END")
 
 
+def _step_record_types(conn: Connection) -> None:
+    """Every batch before this step is a U.S. census batch, which is what the default says."""
+    _add_column(conn, "batches", "record_type", "VARCHAR(80) NOT NULL DEFAULT 'U.S. census'")
+    _add_column(conn, "batches", "period", "VARCHAR(40)")
+    _add_column(conn, "batches", "columns", "JSON")
+
+
 STEPS: list[tuple[str, Callable[[Connection], None]]] = [
     ("0001_shared_workspace_columns", _step_feature_columns),
     ("0002_unique_indexes", _step_unique_indexes),
@@ -168,6 +175,7 @@ STEPS: list[tuple[str, Callable[[Connection], None]]] = [
     ("0006_batch_members_backfill", _step_batch_members_backfill),
     ("0007_persistent_identities", _step_identities),
     ("0008_batch_constraints", _step_batch_constraints),
+    ("0009_record_types", _step_record_types),
 ]
 HEAD = STEPS[-1][0]
 

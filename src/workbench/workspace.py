@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
@@ -34,6 +34,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from .db import (Batch, BatchMember, ExtractionRun, FieldCandidate, Page, ReviewDecision,
                  ReviewLease, User, write_tx)
 from .progress import progress_data
+from .schema import DWELLING, FAMILY, batch_order
 from .services import (FINAL_STATUSES, QUEUE_STATUSES, latest_candidate_run_id_query, queue_query,
                        record_audit, review_row_count, review_run_id_query)
 
@@ -149,6 +150,14 @@ class FieldSubmission:
 
 
 @dataclass(frozen=True)
+class AddedField:
+    """A reviewer's answer for a cell the reader returned nothing for."""
+    column: str
+    resolution: str = "value"  # as FieldSubmission
+    value: str | None = None
+
+
+@dataclass(frozen=True)
 class RowSubmission:
     run_id: int
     page_id: int
@@ -156,6 +165,7 @@ class RowSubmission:
     tab_id: str
     submission_id: str
     fields: list[FieldSubmission]
+    added: list[AddedField] = field(default_factory=list)
     token: str | None = None
     rationale: str | None = None
     conflict_choice: str | None = None   # None | "keep_mine" | "keep_theirs" (after a Conflict)
@@ -209,7 +219,8 @@ class BatchSummary:
     name: str
     county: str
     state: str
-    census_year: int
+    record_type: str
+    when: str                  # the census year, or the date typed for any other record
     enumeration_district: str
     status: str                # "extracting" | "in_review" | "reviewed" | "not_started"
     review_run_id: int | None
@@ -237,6 +248,10 @@ class BatchSummary:
 
 def _ordered_decisions(candidate: FieldCandidate) -> list[ReviewDecision]:
     return sorted(candidate.decisions, key=lambda d: (d.based_on_version, d.id or 0))
+
+
+def _last_decision(candidate: FieldCandidate) -> ReviewDecision | None:
+    return (_ordered_decisions(candidate) or [None])[-1]
 
 
 def _current_value(candidate: FieldCandidate) -> str | None:
@@ -294,6 +309,8 @@ def _resolve(candidate: FieldCandidate, submitted: FieldSubmission) -> tuple[str
         return "deferred", None
     if submitted.resolution != "value":
         raise ValueError("Invalid row resolution")
+    if candidate.status == "unreadable" and not (submitted.value or "").strip():
+        return "unreadable", None  # reopened and left alone; only an explicit "blank" makes it blank
     shown = _current_value(candidate)
     if submitted.value is None or submitted.value.strip() == (shown or "").strip():
         return "confirmed", shown
@@ -327,13 +344,15 @@ def _email(session: Session, user_id: int) -> str:
 
 
 def _row_candidates(session: Session, key: LeaseKey) -> list[FieldCandidate]:
-    return list(session.scalars(
+    candidates = list(session.scalars(
         select(FieldCandidate)
         .where(FieldCandidate.run_id == key.run_id, FieldCandidate.page_id == key.page_id,
                FieldCandidate.line_number == key.line_number)
         .options(selectinload(FieldCandidate.decisions))
-        .order_by(FieldCandidate.priority, FieldCandidate.field_name)
     ).all())
+    batch = session.scalar(select(Batch).join(Page, Page.batch_id == Batch.id).where(Page.id == key.page_id))
+    order = batch_order(batch, sorted(c.field_name for c in candidates))
+    return sorted(candidates, key=lambda c: (order.index(c.field_name), c.id))
 
 
 def _row_fields(candidates: list[FieldCandidate]) -> tuple[list[RowField], bool]:
@@ -393,7 +412,7 @@ def claim_next_row(s: Session, *, batch_id: int, user: User, tab_id: str,
     """Reserve the next free queue row for this tab.
 
     ``prefer`` (page_id, line) is tried first when it is still queued and free (Continue).
-    ``exclude`` (page_id, line) skips one row, e.g. the row just deferred.
+    ``exclude`` (page_id, line) moves on from one row, e.g. the row just skipped or deferred.
     """
     with write_tx(s):
         batch = _batch_or_error(s, batch_id)
@@ -406,7 +425,8 @@ def claim_next_row(s: Session, *, batch_id: int, user: User, tab_id: str,
             candidate = s.scalar(queue_query(batch_id, **free).where(
                 FieldCandidate.page_id == prefer[0], FieldCandidate.line_number == prefer[1]).limit(1))
         if candidate is None:
-            candidate = s.scalar(queue_query(batch_id, exclude_row=exclude, **free).limit(1))
+            after = exclude and (s.scalar(select(Page.page_number).where(Page.id == exclude[0])) or 0, exclude[1])
+            candidate = s.scalar(queue_query(batch_id, exclude_row=exclude, after=after, **free).limit(1))
         if candidate is None:
             rows_left = review_row_count(s, batch_id)
             reserved = s.scalars(
@@ -477,7 +497,7 @@ def _conflict_fields(form: RowSubmission, candidates: dict[int, FieldCandidate])
         candidate = candidates[submitted.candidate_id]
         if candidate.version == submitted.expected_version:
             continue
-        latest = _ordered_decisions(candidate)[-1] if candidate.decisions else None
+        latest = _last_decision(candidate)
         conflicts.append(ConflictField(
             candidate_id=candidate.id, field_name=candidate.field_name,
             mine_resolution=submitted.resolution, mine_value=submitted.value,
@@ -514,6 +534,67 @@ def _load_submitted(s: Session, form: RowSubmission, key: LeaseKey) -> dict[int,
     return candidates
 
 
+def _adopt_added(s: Session, form: RowSubmission, key: LeaseKey) -> RowSubmission:
+    """An added column can gain a cell after the form was drawn: from an earlier try of this same
+    form, from the row check, or from another reviewer. Answer that cell, never add a second."""
+    if not form.added:
+        return form
+    cells = {c.field_name: c for c in _row_candidates(s, key)}
+    fields, added = list(form.fields), []
+    for answer in form.added:
+        cell = cells.get(answer.column)
+        if cell is None:
+            added.append(answer)
+            continue
+        untouched = cell.source_pass == "missing" and not cell.decisions
+        # Version -1 never matches, so a cell somebody already answered comes back as a conflict.
+        fields.append(FieldSubmission(cell.id, cell.version if untouched else -1, answer.resolution, answer.value))
+    return replace(form, fields=fields, added=added)
+
+
+def _already_saved(form: RowSubmission, candidates: dict[int, FieldCandidate]) -> bool:
+    """Whether the row on record is exactly what this form says."""
+    def same(submitted: FieldSubmission) -> bool:
+        last = _last_decision(candidates[submitted.candidate_id])
+        if last is None or not (last.rationale or "").endswith(form.rationale or ""):
+            return False
+        if submitted.resolution == "blank":
+            return last.action == "corrected" and last.value == ""
+        if submitted.resolution != "value":
+            return last.action == submitted.resolution
+        return last.action in FINAL_STATUSES and (
+            submitted.value is None or submitted.value.strip() == (last.value or "").strip())
+    return not form.added and all(same(f) for f in form.fields)
+
+
+def _add_cells(s: Session, form: RowSubmission, page: Page) -> list[FieldCandidate]:
+    """Cells the reader never returned, typed in by a reviewer. They start empty, like a
+    missing cell found by the row check, so the reader's silence stays on record."""
+    from .sheet import addable
+    if not form.added:
+        return []
+    names = [a.column for a in form.added]
+    if len(set(names)) != len(names) or not set(names) <= addable(s.get(ExtractionRun, form.run_id), page):
+        raise ValueError("That column can't be added to this row.")
+    cells = [FieldCandidate(run_id=form.run_id, page_id=form.page_id, line_number=form.line_number, field_name=name,
+                            source_pass="missing", model_confidence="unknown", row_legibility="unknown",
+                            reasons=["The reader returned nothing here. A reviewer filled it in."],
+                            priority=0, status="review_required") for name in names]
+    s.add_all(cells)
+    s.flush()
+    return cells
+
+
+def _carried_note(s: Session, form: RowSubmission, page: Page, candidate: FieldCandidate, value: str | None) -> str | None:
+    """Say in the history when a household number came from the line above, not from this line."""
+    from .sheet import household_numbers
+    if not value or candidate.field_name not in DWELLING | FAMILY:
+        return None
+    carried = household_numbers(s, s.get(ExtractionRun, form.run_id), page).get(
+        (form.line_number, candidate.field_name))
+    return f"Carried down from {carried.origin}." if carried and carried.value == value else None
+
+
 def _record_member(s: Session, batch_id: int, user: User, key: LeaseKey, now: datetime) -> None:
     member = s.get(BatchMember, (batch_id, user.id))
     if member is None:
@@ -529,23 +610,31 @@ def _record_member(s: Session, batch_id: int, user: User, key: LeaseKey, now: da
 
 
 def _save_locked(s: Session, form: RowSubmission, user: User):
-    ids = [f.candidate_id for f in form.fields]
-    if not ids:
-        raise ValueError("Nothing to save on this row")
-    if len(set(ids)) != len(ids):
-        raise ValueError("A field was submitted twice")
     page = s.get(Page, form.page_id)
     if page is None:
         raise LookupError("Page not found")
     batch = page.batch
     key = LeaseKey(form.run_id, form.page_id, form.line_number)
+    form = _adopt_added(s, form, key)
+    ids = [f.candidate_id for f in form.fields]
+    if not ids:
+        raise ValueError("Nothing to save on this row")
+    if len(set(ids)) != len(ids):
+        raise ValueError("A field was submitted twice")
 
     # 1. The same form again (lost redirect, double click): same outcome, nothing written (D7).
-    previous = s.scalars(select(ReviewDecision).where(
-        ReviewDecision.candidate_id.in_(ids), ReviewDecision.submission_id == form.submission_id)).all()
-    if previous:
-        deferred = any(d.action == "deferred" for d in previous)
-        return Replayed(batch.id, _next_url(batch.id, key if deferred else None))
+    #    Edited since then, it is a new save on top of the first one, so no edit is dropped.
+    if s.scalar(select(ReviewDecision.id).where(ReviewDecision.candidate_id.in_(ids),
+                                                ReviewDecision.submission_id == form.submission_id).limit(1)):
+        candidates = _load_submitted(s, form, key)
+        if _already_saved(form, candidates):
+            deferred = any(f.resolution == "deferred" for f in form.fields)
+            return Replayed(batch.id, _next_url(batch.id, key if deferred else None))
+        ours = {i for i, c in candidates.items()
+                if (last := _last_decision(c)) and last.submission_id == form.submission_id}
+        form = replace(form, submission_id=new_submission_id(), fields=[
+            replace(f, expected_version=candidates[f.candidate_id].version) if f.candidate_id in ours else f
+            for f in form.fields])
 
     # 2. Review moved to another run since the form was rendered (O3).
     pinned = _ensure_pinned(s, batch)
@@ -576,10 +665,16 @@ def _save_locked(s: Session, form: RowSubmission, user: User):
 
     # 5. Write: one decision per field, version + 1, release the lease, update membership.
     resolved = [(candidates[f.candidate_id], f, *_resolve(candidates[f.candidate_id], f)) for f in form.fields]
+    for cell, answer in zip(_add_cells(s, form, page), form.added):
+        submitted = FieldSubmission(cell.id, cell.version, answer.resolution, answer.value)
+        resolved.append((cell, submitted, *_resolve(cell, submitted)))
+    notes = [_carried_note(s, form, page, candidate, value if action == "corrected" else None)
+             for candidate, _, action, value in resolved]
     deferred = False
-    for candidate, submitted, action, value in resolved:
+    for (candidate, submitted, action, value), note in zip(resolved, notes):
         _apply_decision(s, candidate, reviewer=user.email, action=action, value=value,
-                        rationale=form.rationale, based_on_version=submitted.expected_version,
+                        rationale=" ".join(filter(None, [note, form.rationale])),
+                        based_on_version=submitted.expected_version,
                         submission_id=form.submission_id, now=now)
         deferred = deferred or action == "deferred"
     s.flush()
@@ -603,6 +698,7 @@ def save_row(s: Session, *, form: RowSubmission, user: User) -> Saved | Replayed
         with write_tx(s):
             key = LeaseKey(form.run_id, form.page_id, form.line_number)
             page = s.get(Page, form.page_id)
+            form = _adopt_added(s, form, key)
             candidates = _load_submitted(s, form, key)
             conflicts = _conflict_fields(form, candidates)
             _audit_conflict(s, user, form, "conflict_shown", conflicts, now=_now())
@@ -696,7 +792,7 @@ def read_row(s: Session, *, batch_id: int, page_id: int, line: int) -> RowView:
     if run_id is None or page is None or page.batch_id != batch_id:
         raise LookupError("Row not found in this batch's review")
     key = LeaseKey(run_id, page_id, line)
-    candidates = sorted(_row_candidates(s, key), key=lambda c: c.field_name)
+    candidates = _row_candidates(s, key)
     if not candidates:
         raise LookupError("Row not found in this batch's review")
     lease = _live_lease(s, key, _now())
@@ -871,8 +967,8 @@ def _summaries(s: Session, user: User) -> tuple[list[BatchSummary], dict[int, Ba
         batch_counts = counts.get(batch.id, {"rows_total": 0, "rows_left": 0, "deferred": 0})
         member = members.get(batch.id)
         summaries.append(BatchSummary(
-            batch_id=batch.id, name=batch.name, county=batch.county, state=batch.state, census_year=batch.census_year,
-            enumeration_district=batch.enumeration_district,
+            batch_id=batch.id, name=batch.name, county=batch.county, state=batch.state,
+            record_type=batch.record_type, when=batch.when, enumeration_district=batch.enumeration_district,
             status=_status(run_status.get(batch.id), batch_counts), review_run_id=batch.review_run_id,
             rows_total=batch_counts["rows_total"],
             rows_done=batch_counts["rows_total"] - batch_counts["rows_left"],

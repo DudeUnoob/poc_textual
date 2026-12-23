@@ -1,6 +1,7 @@
-import { ScanLine, Square, Play } from "lucide-react";
-import type { Run, ProgressData } from "../lib/types";
-import { Progress, Post, Alert } from "./ui";
+import { Play, Square } from "lucide-react";
+import type { ProgressData, Run } from "../lib/types";
+import { modelName } from "../lib/cells";
+import { Alert, Post, Progress } from "./ui";
 
 type Options = {
   layout_count?: number;
@@ -13,6 +14,44 @@ export type ExtractionProps = Options & {
   earlier_runs: Run[];
   run_snapshots: Record<number, ProgressData>;
 };
+const bare = (model: string) => modelName(model.split("/").at(-1)!);
+const words: Record<string, string> = {
+  queued: "Waiting to start",
+  running: "Reading",
+  cancel_requested: "Stopping",
+  canceled: "Stopped",
+  cancelled: "Stopped",
+  completed: "Done",
+  failed: "Stopped by a problem",
+};
+const tone: Record<string, string> = {
+  running: "busy",
+  queued: "busy",
+  completed: "done",
+  failed: "bad",
+};
+
+/** Where reading stands, for the step heading. */
+export function readingState(o: ExtractionProps, live?: Record<number, ProgressData>) {
+  const states = o.current_runs.map((r) => live?.[r.id] ?? o.run_snapshots[r.id]);
+  const first = states[0];
+  const active = states.some((s) => !s.terminal);
+  const failed = states.some((s) => s.status === "failed");
+  return {
+    active,
+    failed,
+    done: states.length > 0 && !active && !failed && states.some((s) => s.status === "completed"),
+    status: !first
+      ? "Ready to start"
+      : (words[first.status] ?? first.status) +
+        " · " +
+        first.completed_pages +
+        " of " +
+        first.total_pages +
+        " pages",
+  };
+}
+
 function RunForm({
   url,
   pipelines,
@@ -23,53 +62,59 @@ function RunForm({
 }: { url: string; again: boolean } & Options) {
   return (
     <Post to={url + "/runs"} className="stack">
-      <div className="two">
-        <label>
-          Pipeline for review and export
-          <select name="pipeline" defaultValue={preselected}>
-            {Object.entries(pipelines).map(([key, p]) => (
-              <option key={key} value={key}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className="line start-reading">
         <label>
           Models to use
           <select name="model_choice">
-            <option value="primary">Primary · {models.primary}</option>
-            <option value="comparison">Comparison · {models.comparison}</option>
-            <option value="both">Both models</option>
+            <option value="primary">{bare(models.primary) + " reads · " + models.primary}</option>
+            <option value="comparison">
+              {bare(models.comparison) + " reads · " + models.comparison}
+            </option>
+            <option value="both">Both read, and differences are marked</option>
           </select>
         </label>
-      </div>
-      <label className="compare-pipelines">
-        <input type="checkbox" name="compare_pipelines" value="true" />
-        Also run the other pipeline for comparison
-      </label>
-      {!!layout_count && (
-        <label className="compare-pipelines">
-          <input type="checkbox" name="mapped_fields" value="true" />
-          Use only mapped fields on {layout_count} pages with saved layouts. Other pages keep the
-          standard census fields. This run keeps a snapshot of the mappings.
-        </label>
-      )}
-      {Object.values(pipelines).map((p) => (
-        <small key={p.short}>
-          <strong>{p.short}</strong> · {p.description}
-        </small>
-      ))}
-      <small>
-        With both models, the primary model supplies the review draft. Each additional combination
-        creates a separate comparison draft. A pinned review stays on its current run until you switch.
-        Check the scan before accepting a reading.
-      </small>
-      <div>
         <button>
           <Play />
-          {again ? "Start a new run" : "Start extraction"}
+          {again ? "Start a new run" : "Start reading"}
         </button>
       </div>
+      <details className="fold">
+        <summary>More options</summary>
+        <div className="stack">
+          <label>
+            Pipeline for review and export
+            <select name="pipeline" defaultValue={preselected}>
+              {Object.entries(pipelines).map(([key, p]) => (
+                <option key={key} value={key}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {Object.values(pipelines).map((p) => (
+            <small key={p.short}>
+              <strong>{p.short}</strong>. {p.description}
+            </small>
+          ))}
+          <label className="check">
+            <input type="checkbox" name="compare_pipelines" value="true" />
+            Also run the other pipeline for comparison
+          </label>
+          {!!layout_count && (
+            <label className="check">
+              <input type="checkbox" name="mapped_fields" value="true" />
+              <span>
+                Read only the columns set up in a template on {layout_count}{" "}
+                {layout_count === 1 ? "page" : "pages"}. Other pages keep the standard columns.
+              </span>
+            </label>
+          )}
+          <small>
+            With both models, the first one supplies the review draft and the other is kept for
+            comparison. Every extra combination is a separate billed run.
+          </small>
+        </div>
+      </details>
     </Post>
   );
 }
@@ -98,76 +143,86 @@ function RunCard({ run: r, state: s, note }: { run: Run; state: ProgressData; no
     ),
     "Automatic retries": s.retry_count,
     "Review rows ready": s.review_rows,
+    "Run attempt": s.job_attempt || 1,
+    "Last update": s.last_update,
   };
   return (
     <article className="run-card current-run" data-run-id={r.id}>
       <div className="split">
-        <div>
-          <h3 title={r.model}>
-            Run #{r.id} · {r.label}
-          </h3>
-          <small>{note}</small>
-        </div>
-        <span className={"badge " + s.status}>{s.status.replaceAll("_", " ")}</span>
+        <h3 title={r.model}>
+          {r.label}
+          <small>{" Run #" + r.id + (note ? " · " + note : "")}</small>
+        </h3>
+        <span className={"badge " + (tone[s.status] ?? "")}>{words[s.status] ?? s.status}</span>
       </div>
-      <p>{s.message}</p>
-        {s.last_saved_page != null && <small>Last saved page {s.last_saved_page} · {s.last_saved_at}</small>}
-        {s.uncertain_billing && <Alert>Check the provider’s request history before retrying. A request may already have been billed.</Alert>}
-      {s.possibly_stalled && (
-        <Alert>
-          No new checkpoint in 10 minutes. Check recent activity before restarting the worker. The
-          request may still be running.
-        </Alert>
-      )}
       <Progress done={s.percent} total={100} />
       <div className="split">
-        <span>
-          {s.completed_pages}/{s.total_pages} pages saved
-        </span>
-        <b>{s.percent}%</b>
+        <p>{s.message}</p>
+        <small>
+          {s.completed_pages} of {s.total_pages} pages saved
+        </small>
       </div>
-      <dl className="run-metrics">
-        {Object.entries(stats).map(([key, value]) => (
-          <div key={key}>
-            <dt>{key}</dt>
-            <dd>{value ?? "—"}</dd>
-          </div>
-        ))}
-      </dl>
-      <small>
-        Run attempt {s.job_attempt || 1} · Last update {s.last_update || "—"}
-      </small>
+      {s.uncertain_billing && (
+        <Alert>
+          Check the provider’s request history before retrying. A request may already have been
+          billed.
+        </Alert>
+      )}
+      {s.possibly_stalled && (
+        <Alert>
+          Nothing saved for 10 minutes. The request may still be running, so check the activity
+          below before you restart the reader.
+        </Alert>
+      )}
       <Alert>{s.action_required}</Alert>
-      {s.can_resume && (
-        <Post to={url + "/resume"} className="line">
-          <button>Resume after resolving the issue</button>
-          <small>Completed pages will be skipped.</small>
-        </Post>
-      )}
-      {(active || s.status === "failed") && r.can_switch && (
-        <Post to={url + "/switch-to-fast"} className="line">
-          <button className="secondary">Switch to fast extraction</button>
-          <small>Preserves this run and starts a legacy Gemini Flash row-band run.</small>
-        </Post>
-      )}
-      {active && (
-        <Post to={url + "/cancel"} className="line">
-          <button className="secondary">
-            <Square />
-            Stop safely
-          </button>
-          <small>Completed pages stay available.</small>
-        </Post>
-      )}
-      <details>
-        <summary>Recent activity and technical details</summary>
-        <ol>
+      <div className="line">
+        {s.can_resume && (
+          <Post to={url + "/resume"}>
+            <button title="Pages already read are skipped">Resume after resolving the issue</button>
+          </Post>
+        )}
+        {active && (
+          <Post to={url + "/cancel"}>
+            <button className="secondary" title="Pages already read stay available">
+              <Square />
+              Stop safely
+            </button>
+          </Post>
+        )}
+        {(active || s.status === "failed") && r.can_switch && (
+          <Post to={url + "/switch-to-fast"}>
+            <button
+              className="secondary"
+              title="Keeps this run and starts a Gemini Flash run by row bands"
+            >
+              Switch to fast extraction
+            </button>
+          </Post>
+        )}
+      </div>
+      <details className="fold">
+        <summary>Details</summary>
+        <dl className="facts">
+          {Object.entries(stats).map(([key, value]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd>{value ?? "—"}</dd>
+            </div>
+          ))}
+          {s.last_saved_page != null && (
+            <div>
+              <dt>Last saved page</dt>
+              <dd>{s.last_saved_page + " · " + s.last_saved_at}</dd>
+            </div>
+          )}
+        </dl>
+        <ol className="events">
           {s.events
             .slice(-6)
             .reverse()
             .map((e, i) => (
               <li key={i}>
-                {e.at} · {e.message || e.type}
+                <small>{e.at}</small> {e.message || e.type}
               </li>
             ))}
         </ol>
@@ -188,6 +243,7 @@ export function Extraction({
   pinned,
   ready,
   live,
+  template,
 }: {
   options: ExtractionProps;
   url: string;
@@ -195,33 +251,34 @@ export function Extraction({
   pinned: boolean;
   ready: boolean;
   live?: Record<number, ProgressData>;
+  template?: string;
 }) {
   const current = o.current_runs,
     earlier = o.earlier_runs;
   const state = (r: Run) => live?.[r.id] ?? o.run_snapshots[r.id];
   return (
-    <section className="panel">
-      <h2 className="line">
-        <ScanLine />
-        Extraction
-      </h2>
-      <p>
-        {ready
-          ? "Progress is saved after each page. Retries and worker restarts keep completed pages."
-          : "Finish the page manifest to start extraction."}
-      </p>
+    <>
       {ready && !current.length && <RunForm {...o} again={false} url={url} />}
+      {!ready && !current.length && (
+        <p>Once the pages and columns are set, one click reads them all.</p>
+      )}
       {current.map((r) => (
         <RunCard key={r.id} run={r} state={state(r)} note={label(r, source, pinned)} />
       ))}
+      {template && (
+        <p>
+          Unusual form, or rows landing in the wrong place?{" "}
+          <a href={template}>Set up rows and columns</a> once and reuse it on every page like it.
+        </p>
+      )}
       {!!earlier.length && (
-        <details>
-          <summary>Previous extraction runs ({earlier.length})</summary>
+        <details className="fold">
+          <summary>{"Earlier readings (" + earlier.length + ")"}</summary>
           {earlier.map((r) => (
-            <details key={r.id}>
+            <details key={r.id} className="fold">
               <summary title={r.model}>
-                Run #{r.id} · {r.label} · {r.status} · {state(r).completed_pages}/{state(r).total_pages}{" "}
-                pages {label(r, source, pinned)}
+                Run #{r.id} · {r.label} · {r.status} · {state(r).completed_pages}/
+                {state(r).total_pages} pages {label(r, source, pinned)}
               </summary>
               <p>{state(r).message}</p>
               {state(r).error && <pre>{state(r).error}</pre>}
@@ -230,15 +287,17 @@ export function Extraction({
         </details>
       )}
       {ready && current.length > 0 && (
-        <details className="rerun-panel" hidden={current.some((run) => !state(run).terminal)}>
-          <summary>Start another extraction</summary>
-          <p>
-            Existing drafts and decisions stay on their runs. Once review starts, you can switch to a
-            new run explicitly.
-          </p>
-          <RunForm {...o} again url={url} />
-        </details>
+        <div className="rerun-panel" hidden={current.some((run) => !state(run).terminal)}>
+          <details className="fold">
+            <summary>Read the pages again</summary>
+            <p>
+              Existing drafts and decisions stay on their runs. Once review starts, you choose when
+              to switch to the new one.
+            </p>
+            <RunForm {...o} again url={url} />
+          </details>
+        </div>
       )}
-    </section>
+    </>
   );
 }

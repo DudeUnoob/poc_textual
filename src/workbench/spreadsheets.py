@@ -253,11 +253,10 @@ def inspect_xlsx(file, sheet):
 @router.get("/spreadsheets")
 def index(request: Request):
     with SessionLocal() as s:
-        batches = [
-            {"id": b.id, "name": b.name, "year": b.census_year}
-            for b in s.scalars(select(Batch).order_by(Batch.id.desc()))
-        ]
-    return render(request, "spreadsheets", {"fields": FIELDS, "batches": batches})
+        batches = list(s.scalars(select(Batch).order_by(Batch.id.desc())))
+        listed = [{"id": b.id, "name": b.name, "when": b.when} for b in batches]
+        own = {field for b in batches for field in b.columns or ()}
+    return render(request, "spreadsheets", {"fields": sorted(own.union(FIELDS)), "batches": listed})
 
 
 @router.get("/spreadsheets/scans/{batch_id}")

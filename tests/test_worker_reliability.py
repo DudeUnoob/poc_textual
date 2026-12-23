@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from workbench import checkpoint, services, worker, worker_health
 from workbench.db import Base, Batch, ExtractionRun, FieldCandidate, Page, install_sqlite_hooks
 from workbench.progress import run_snapshot
+from workbench.sheet import page_fields
 
 
 class Crash(BaseException):
@@ -201,3 +202,32 @@ def test_changed_manifest_stops_before_model_use(queue):
         run = session.get(ExtractionRun, run_id)
         assert run.status == "failed" and run_snapshot(session, run)["failure_kind"] == "manifest"
     assert not calls
+
+
+@pytest.mark.parametrize("year, recorded, own, asked", [
+    (1880, None, None, "Street Name"),                                # queued before runs recorded their columns
+    (1950, ["Surname", "Parish"], None, "Parish"),                    # the batch's own list was cleared afterwards
+    (1950, ["Surname", "Age"], ["Surname", "Parish"], "Age"),         # or changed
+])
+def test_a_waiting_run_reads_the_columns_it_was_queued_with(queue, monkeypatch, year, recorded, own, asked):
+    sessions, run_id, page_id, _ = queue
+    seen, answer = [], worker.extract_with_review_data
+    monkeypatch.setattr(worker, "extract_with_review_data",
+                        lambda path, year, **kwargs: seen.append(kwargs.get("mapped_fields")) or answer(path, year))
+    with sessions() as session:
+        run, page = session.get(ExtractionRun, run_id), session.get(Page, page_id)
+        page.batch.census_year, page.batch.columns = year, own
+        if recorded:
+            run.config = {**run.config, "fields": recorded}
+        session.commit()
+        expected = page_fields(run, page)
+    assert worker.process_next_run()
+    assert seen == [expected] and asked in expected
+
+
+def test_a_census_run_with_the_usual_columns_is_read_as_before(queue, monkeypatch):
+    seen, answer = [], worker.extract_with_review_data
+    monkeypatch.setattr(worker, "extract_with_review_data",
+                        lambda path, year, **kwargs: seen.append(kwargs) or answer(path, year))
+    assert worker.process_next_run()
+    assert "mapped_fields" not in seen[0] and "record" not in seen[0]

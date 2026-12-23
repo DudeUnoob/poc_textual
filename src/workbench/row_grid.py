@@ -11,18 +11,16 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-# Fractions of the *paper*, excluding film borders. These seed the search, not
-# fixed pixel crops. Unmeasured forms are explicitly marked as estimates.
+from .form_columns import field_spans
+
+# Rows, top of the first and bottom of the last, as fractions of the *paper* without
+# film borders. Read from sample sheets of each form. These seed the search for the
+# printed rules, they are not fixed pixel crops.
 MEASURED = {
-    1850: (42, .159, .966),
-    1880: (50, .285, .940),
-    1910: (50, .189, .963),
+    1850: (42, .159, .966), 1860: (40, .174, .923), 1870: (40, .211, .919),
+    1880: (50, .285, .940), 1900: (50, .247, .974), 1910: (50, .189, .963),
+    1920: (50, .2045, .971), 1930: (50, .1765, .933), 1940: (40, .1975, .794),
     1950: (30, .280, .692),
-}
-ESTIMATED = {
-    1860: (40, .17, .96), 1870: (40, .21, .96),
-    1900: (50, .20, .96), 1920: (50, .20, .96),
-    1930: (50, .20, .96), 1940: (40, .21, .84),
 }
 
 
@@ -38,10 +36,13 @@ class Grid:
 
 
 def _extent(fraction, threshold):
+    """First to last bright line. A sliver of film edge beyond a dark margin is not paper."""
     indices = np.flatnonzero(fraction > threshold)
     if len(indices) < len(fraction) * .35:
         return 0, len(fraction)
-    return int(indices[0]), int(indices[-1] + 1)
+    runs = np.split(indices, np.flatnonzero(np.diff(indices) > len(fraction) * .025) + 1)
+    paper = [run for run in runs if len(run) > len(fraction) * .015]
+    return int(paper[0][0]), int(paper[-1][-1] + 1)
 
 
 def _fit(profile, top, bottom, rows, radius):
@@ -82,7 +83,7 @@ def locate(gray: np.ndarray, year: int) -> Grid:
                     x1 -= peak
                 else:
                     x0 += peak
-    rows, start, end = MEASURED.get(year) or ESTIMATED.get(year, (50, .2, .96))
+    rows, start, end = MEASURED.get(year, (50, .2, .96))
     top, bottom = y0 + start*(y1-y0), y0 + end*(y1-y0)
     pitch = (bottom-top)/rows
     # Horizontal dark ridges relative to nearby paper. Clip very dark handwriting.
@@ -147,9 +148,9 @@ def render_row_crop(image_path, line, schema, field=None, *, offset=0., center=N
         mapped = [c for c in layout["columns"] if field and c["field"] == field] if layout else []
         if len(mapped) == 1:
             left, right = mapped[0]["left"], mapped[0]["right"]
-        elif field in schema.field_bounds and not layout:
-            a, b = schema.field_bounds[field]
-            left, right = max(0, a-.015), min(1, b+.015)
+        elif field in (spans := field_spans(schema.year)) and not layout:
+            paper = right - left
+            left, right = (left + (edge + pad)*paper for edge, pad in zip(spans[field], (-.004, .004)))
         x = np.arange(int(left*width), max(int(left*width)+1, round(right*width)))
         pitch = np.maximum(1., height*np.interp(x/width, grid.x, grid.pitch))
         middle = height*np.interp(x/width, grid.x, grid.top) + pitch*(index+.5)

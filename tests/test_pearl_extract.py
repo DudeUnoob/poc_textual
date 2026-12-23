@@ -65,7 +65,7 @@ def test_pearl_retries_a_reply_without_its_marker_then_fails(tmp_path, monkeypat
 
 @pytest.mark.parametrize('structured, message', [
     ('{"records": [', 'invalid JSON'),
-    ('[]', 'no census records'),
+    ('[]', 'no rows'),
     (json.dumps({'records': [{'Line Number': 1, 'Surname': 'x'}]}), 'line numbers were transcribed'),
     (json.dumps({'line_numbers': 'transcribed', 'records': ['row']}), 'non-object row'),
     (json.dumps({'line_numbers': 'transcribed', 'records': [{'Line Number': 1, 'Surname': ['a', 'b']}]}), 'non-scalar'),

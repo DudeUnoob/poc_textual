@@ -5,12 +5,13 @@ even if the template changes later. The initial image and discovery are immutabl
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -20,7 +21,8 @@ from . import storage
 from .db import (FieldCandidate, FormRun, FormTemplate, LayoutRevision, LayoutSource, Page,
                  SessionLocal, TemplateRevision, write_tx)
 from .frontend import NO_STORE, render
-from .schema import SCHEMAS
+from .row_grid import MEASURED
+from .schema import SCHEMAS, batch_order, check_columns, schema_for
 from .services import manifest_order, record_audit, review_run_id_for, verified_scan
 
 router = APIRouter()
@@ -125,10 +127,10 @@ def _display(data: bytes) -> tuple[bytes, str]:
         raise HTTPException(422, "Upload a readable JPEG, PNG, TIFF or WebP scan.") from exc
 
 
-def _detect(data, year=None, first_line=None):
+def _detect(data, year=None, first_line=None, columns=()):
     from .discovery import discover
     image, _ = _display(data)
-    result = discover(image, year)
+    result = discover(image, year or None, tuple(columns))
     rows = [{"id": f"r{i}", "top": float(r["top"]), "bottom": float(r["bottom"]),
              "label": str(r["label"])} for i, r in enumerate(result["rows"])]
     if year in (1900, 1910, 1920, 1930, 1940) and len(rows) in (40, 50):
@@ -149,7 +151,7 @@ def _page_url(page):
     return f"/batches/{page.batch_id}/pages/{page.id}/layout"
 
 
-def _templates(s):
+def latest_templates(s):
     latest = select(TemplateRevision.template_id, func.max(TemplateRevision.version).label("v")).group_by(
         TemplateRevision.template_id).subquery()
     stmt = (select(TemplateRevision, LayoutSource.id, Page)
@@ -183,26 +185,17 @@ def mapped_schemas(s, batch):
         revision = saved_page_layout(s, page)
         if not revision:
             continue
-        fields = []
-        seen = set()
-        for column in revision.layout["columns"]:
-            name = column["field"].strip()
-            if not name or name.casefold() == "line number":
-                continue
-            if (not name[0].isalnum() or not name.isprintable() or
-                    name.casefold() in {"page number", "constructor", "prototype"}):
-                raise HTTPException(422, f"Check the mapped field name {name!r} on page {page.page_number}.")
-            if name.casefold() in seen:
-                raise HTTPException(422, f"Page {page.page_number} maps multiple columns to {name!r}. Give each a distinct field.")
-            seen.add(name.casefold())
-            fields.append(name)
+        try:
+            fields = check_columns(column["field"] for column in revision.layout["columns"])
+        except ValueError as exc:
+            raise HTTPException(422, f"Page {page.page_number}: {exc}") from None
         if not fields:
             raise HTTPException(422, f"Map at least one field on page {page.page_number}.")
         result[str(page.id)] = {"source_id": revision.source_id, "version": revision.version,
                                 "template_id": revision.template_id, "template_version": revision.template_version,
                                 "sha256": page.sha256, "fields": fields}
     if not result:
-        raise HTTPException(422, "Save at least one census page layout before using mapped fields.")
+        raise HTTPException(422, "Save the layout of at least one page before using mapped fields.")
     return result
 
 
@@ -219,11 +212,31 @@ def review_layout(s, page, run):
     return revision
 
 
+_FOUND: OrderedDict[tuple[str, tuple[str, ...]], dict | None] = OrderedDict()
+
+
+def found_layout(page, data=None):
+    """The table found on a page whose form nobody has measured or mapped, so its strip still snaps
+    to the line and the column. Kept in memory: it steers the view and is never part of the record."""
+    if page.batch.census_year in MEASURED:
+        return None
+    key = page.sha256, tuple(page.batch.columns or ())
+    if key not in _FOUND:
+        try:
+            result = _detect(data or _scan(page), page.batch.census_year, columns=key[1])
+            _FOUND[key] = result["layout"] if result["method"] == "ruled" else None
+        except HTTPException:
+            _FOUND[key] = None
+        while len(_FOUND) > 64:
+            _FOUND.popitem(last=False)
+    return _FOUND[key]
+
+
 def row_context(s, page, line, run=None):
     revision = review_layout(s, page, run) if run else saved_page_layout(s, page)
-    if not revision:
+    layout = revision.layout if revision else found_layout(page)
+    if not layout:
         return None
-    layout = revision.layout
     rows = [r for r in layout["rows"] if r["label"].strip() == str(line)]
     fields = {}
     for col in layout["columns"]:
@@ -234,9 +247,9 @@ def row_context(s, page, line, run=None):
             fields[field] = None  # A duplicate mapping cannot identify one cell.
             continue
         key = rows[0]["id"] + ":" + col["id"] if len(rows) == 1 else None
-        fields[field] = {"position": (col["left"] + col["right"]) / 2,
+        fields[field] = {"span": [col["left"], col["right"]],
                          "header": col["label"], "reading": layout["cells"].get(key)}
-    return {"version": revision.version, "fields": {k: v for k, v in fields.items() if v}}
+    return {"version": revision.version if revision else 0, "fields": {k: v for k, v in fields.items() if v}}
 
 
 def _readings(s, page):
@@ -256,7 +269,7 @@ def _document(s, source, page=None, detection=None):
         raise HTTPException(409, "This page has changed since the layout was created.")
     readings = _readings(s, page) if page else {}
     initial = source.detection if source else detection or _detect(
-        _scan(page), page.batch.census_year, min(map(int, readings), default=None))
+        _scan(page), page.batch.census_year, min(map(int, readings), default=None), page.batch.columns or ())
     url = _page_url(page) if page else f"/layouts/{source.id}"
     return {"id": source.id if source else None, "url": url, "image": url + "/image",
             "saveUrl": url, "name": page.original_filename if page else source.filename,
@@ -276,9 +289,11 @@ def _editor(request, s, source=None, page=None, line=None):
         LayoutSource.page_id.is_(None)).order_by(LayoutSource.id.desc()))
     props = {"documents": [{"id": i, "name": name, "url": f"/layouts/{i}"} for i, name in uploads],
              "document": _document(s, source, page) if source or page else None,
-             "templates": _templates(s), "fields": FIELDS}
+             "templates": latest_templates(s), "fields": FIELDS, "years": sorted(SCHEMAS)}
     if page:
-        props.update(batchUrl=f"/batches/{page.batch_id}", focusLine=line,
+        fields = batch_order(page.batch, schema_for(page.batch).fields)
+        props.update(fields=fields or FIELDS,
+                     batchUrl=f"/batches/{page.batch_id}", focusLine=line,
                      batchPages=[{"url": _page_url(p), "name": p.original_filename}
                                  for p in sorted(page.batch.pages, key=manifest_order) if not p.import_error])
     return render(request, "layout", props)
@@ -291,13 +306,13 @@ def index(request: Request):
 
 
 @router.post("/layouts/upload")
-def upload(request: Request, file: UploadFile = File(...)):
+def upload(request: Request, file: UploadFile = File(...), census_year: Annotated[int | None, Form()] = None):
     data = file.file.read(MAX_BYTES+1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "The image exceeds 32 MB.")
     source = LayoutSource(filename=Path(file.filename or "Untitled scan").name[:300],
                           sha256=sha256(data).hexdigest(), original=None if storage.CLOUD else data,
-                          detection=_detect(data), created_by=request.state.user.id)
+                          detection=_detect(data, census_year), created_by=request.state.user.id)
     with SessionLocal() as s, write_tx(s):
         s.add(source)
         s.flush()
@@ -380,7 +395,7 @@ def _save(request, s, source, body, page=None):
     record_audit(s, actor=user, action="layout_saved", target=f"form:{source.id}",
                  after={"version": revision.version, "page_id": source.page_id,
                         "template_id": tid, "template_version": tv})
-    return {"document": _document(s, source, page), "templates": _templates(s)}
+    return {"document": _document(s, source, page), "templates": latest_templates(s)}
 
 
 @router.post("/layouts/{source_id}")
@@ -398,7 +413,8 @@ def save_page(request: Request, batch_id: int, page_id: int, body: Save):
         data = _scan(page)
         detection = None
         if s.scalar(select(LayoutSource.id).where(LayoutSource.page_id == page_id)) is None:
-            detection = _detect(data, page.batch.census_year, min(map(int, _readings(s, page)), default=None))
+            detection = _detect(data, page.batch.census_year, min(map(int, _readings(s, page)), default=None),
+                                page.batch.columns or ())
     with SessionLocal() as s, write_tx(s):
         page = _page(s, batch_id, page_id)
         if page.sha256 != digest:

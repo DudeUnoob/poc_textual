@@ -7,8 +7,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@fontsource-variable/dm-sans": "^5.2.0",
-    "@fontsource-variable/source-serif-4": "^5.2.0",
+    "@fontsource-variable/atkinson-hyperlegible-next": "^5.3.1",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/newsreader": "^5.3.1",
     "lucide-react": "^0.577.0",
     "next": "16.5.1",
     "react": "^19.2.0",

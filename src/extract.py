@@ -380,6 +380,7 @@ def extract_with_review_data(
     strategy: str = "adaptive_full_page",
     parallelism: int = 3,
     mapped_fields: list[str] | None = None,
+    record: str | None = None,
 ) -> tuple[list[dict], dict, list[dict]]:
     """Extract one page and return canonical records plus review provenance."""
     if is_catalog_model(model):
@@ -390,8 +391,9 @@ def extract_with_review_data(
         extractor = pearl_extract if pipeline == PEARL else portkey_extract
         source_pass = 'pearl_two_pass' if pipeline == PEARL else 'portkey_full_page'
         fields = mapped_fields or get_schema(year).fields
-        payload = (extractor(image_path, year, fields, model, event_callback=event_callback)
-                   if event_callback else extractor(image_path, year, fields, model))
+        payload = extractor(image_path, year, fields, model,
+                            **({"event_callback": event_callback} if event_callback else {}),
+                            **({"record": record} if record else {}))
         confidences = {r['line_number']: r['fields'] for r in payload['confidence']}
         candidates = []
         for raw, normalized in zip(payload['raw_records'], payload['records']):
@@ -419,8 +421,8 @@ def extract_with_review_data(
             diagnostics.update({k: payload.get(k) for k in (
                 'pearl_htr_transcript', 'pearl_corrected_transcript', 'pearl_line_numbers', 'pearl_deviations')})
         return payload['records'], diagnostics, candidates
-    if year != 1950:
-        raise ValueError("Earlier census years require a Portkey catalog model.")
+    if year != 1950 or mapped_fields:
+        raise ValueError("The direct Gemini reader only knows the 1950 census form. Use a Portkey catalog model.")
     if client is None and strategy != "row_blocks":
         client = get_client()
     system_prompt, user_prompt = load_prompt(year)

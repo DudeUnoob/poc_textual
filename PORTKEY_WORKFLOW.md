@@ -1,7 +1,7 @@
 # Census tests through Portkey
 
-GPT-6.3 Astra is the local primary model. Claude Opus 5.5 provides an independent
-second reading. Check handwriting accuracy on matched pages, including race and
+Claude Opus 5.6 is the primary model. GPT-6.3 Astra provides an independent second
+reading. [The comparison](docs/MODEL_COMPARISON.md) behind that choice covers 11 scans. Check handwriting accuracy on matched pages, including race and
 sex accuracy and row omissions. Earlier saved runs retain their original models.
 
 Set these values in local `.env` (never share this file):
@@ -9,8 +9,8 @@ Set these values in local `.env` (never share this file):
 ```
 CENSUS_PROVIDER=portkey
 PORTKEY_API_KEY=your_own_key
-PORTKEY_MODEL=@your_openai_catalog/gpt-6.3-astra
-PORTKEY_COMPARISON_MODEL=@your_anthropic_catalog/claude-opus-5-5
+PORTKEY_MODEL=@your_anthropic_catalog/claude-opus-5-6
+PORTKEY_COMPARISON_MODEL=@your_openai_catalog/gpt-6.3-astra
 ```
 
 For unfamiliar forms, see [the layout and transcription guide](docs/REVIEW_AND_UNSEEN_FORMS.md).
